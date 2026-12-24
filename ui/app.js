@@ -10,14 +10,21 @@ const CHANNELS = [
 ];
 const [MIC, , DISCORD, MUSIC] = CHANNELS.keys();
 
-const OUTPUTS = [
-  { slot: 'headphones', name: 'Your headphones', short: 'Headphones', who: 'what you hear', hint: 'Where you listen' },
-  { slot: 'stream', name: 'Stream', short: 'Stream', who: 'what viewers hear', hint: 'Goes to OBS' },
-  { slot: 'voice', name: 'Voice chat', short: 'Voice chat', who: 'what friends hear', hint: 'Goes to Discord and Roblox as your mic' },
+const MIXES = [
+  { slot: 'headphones', name: 'Your headphones', short: 'Headphones', who: 'what you hear' },
+  { slot: 'stream', name: 'Stream', short: 'Stream', who: 'what viewers hear' },
+  { slot: 'voice', name: 'Voice chat', short: 'Voice chat', who: 'what friends hear' },
 ];
-const [HEADPHONES, , VOICE] = OUTPUTS.keys();
 
-// In the order the engine reports them.
+// Both in the order the engine reports them. The last output has no column, because it's
+// always your voice as friends hear it, and nothing else.
+const OUTPUTS = [
+  { slot: 'headphones', name: 'Your headphones', hint: 'Where you listen' },
+  { slot: 'stream', name: 'Stream mix', hint: 'Goes to OBS' },
+  { slot: 'voice', name: 'Voice chat mix', hint: 'Goes to Discord and Roblox as your mic' },
+  { slot: 'replay', name: 'Voice for replays', hint: 'Goes to NVIDIA as your mic' },
+];
+const [HEADPHONES, STREAM, VOICE, REPLAY] = OUTPUTS.keys();
 const INPUTS = [
   { slot: 'voicemod', name: 'Voicemod', hint: "Voicemod's virtual microphone", mic: true },
   { slot: 'backup', name: 'Backup mic', hint: 'Your real microphone', mic: true },
@@ -99,7 +106,7 @@ function slider({ min = 0, max = 100, step = 1, label, oninput }) {
 }
 
 let view;
-const silence = () => ({ inputs: INPUTS.map(() => 0), channels: CHANNELS.map(() => 0), mixes: OUTPUTS.map(() => 0) });
+const silence = () => ({ inputs: INPUTS.map(() => 0), channels: CHANNELS.map(() => 0), outputs: OUTPUTS.map(() => 0) });
 let heard = silence();
 const clippedUntil = OUTPUTS.map(() => 0);
 
@@ -109,14 +116,14 @@ async function act(action) {
 
 // The mixer
 
-const heads = OUTPUTS.map((output, o) => {
+const heads = MIXES.map((mix, o) => {
   const who = el('span', { className: 'who' });
   const level = meter();
   level.node.setAttribute('role', 'img');
-  const title = el('div', {}, el('h2', {}, output.name), who);
+  const title = el('div', {}, el('h2', {}, mix.name), who);
   if (o !== HEADPHONES) {
     const test = el('button', { title: 'Record a few seconds and hear them', onclick: () => startTrial(o, test) }, 'Test');
-    test.setAttribute('aria-label', `Test ${output.name}`);
+    test.setAttribute('aria-label', `Test ${mix.name}`);
     title.append(test);
   }
   const node = el('div', { className: 'head' }, title, level.node);
@@ -129,16 +136,16 @@ const rows = CHANNELS.map((channel, c) => {
   const level = meter();
   const mute = el('button', { className: 'mute', onclick: () => act({ type: 'toggleMute', channel: c }) });
   const lead = el('div', { className: 'lead' }, icon(channel.icon, 34, 1.9), el('div', {}, el('h3', {}, channel.name), source, level.node), mute);
-  const cells = OUTPUTS.map((output, o) => {
+  const cells = MIXES.map((mix, o) => {
     const change = (patch) => act({ type: 'setCell', channel: c, output: o, cell: { ...view.settings.live.mix[c][o], ...patch } });
     const word = el('span');
     const number = el('span', { className: 'number' });
     const cellLevel = meter();
     const toggle = el('button', { onclick: () => change({ on: !view.settings.live.mix[c][o].on }) },
-      icon('M12 3v9M6.5 6.8a8 8 0 1 0 11 0', 22, 2.4), el('span', { className: 'mixname' }, output.short), word);
-    toggle.setAttribute('aria-label', `${channel.name} to ${output.name}`);
+      icon('M12 3v9M6.5 6.8a8 8 0 1 0 11 0', 22, 2.4), el('span', { className: 'mixname' }, mix.short), word);
+    toggle.setAttribute('aria-label', `${channel.name} to ${mix.name}`);
     const volume = slider({
-      label: `${channel.name} volume in ${output.name}`,
+      label: `${channel.name} volume in ${mix.name}`,
       oninput: (vol) => { number.textContent = vol; change({ vol }); },
     });
     const node = el('div', { className: 'cell' }, el('div', { className: 'cell-top' }, toggle, number), volume.node, cellLevel.node);
@@ -202,8 +209,8 @@ function renderHeads() {
     const unheard = { off: 'Not set up yet', missing: 'Not connected', failed: 'Not working' }[state];
     head.node.classList.toggle('clip', clip);
     head.node.classList.toggle('unheard', !clip && !!unheard);
-    setText(head.who, clip ? 'Too loud' : unheard ?? OUTPUTS[o].who);
-    head.level.node.setAttribute('aria-label', `${OUTPUTS[o].name} level${clip ? ', too loud' : ''}`);
+    setText(head.who, clip ? 'Too loud' : unheard ?? MIXES[o].who);
+    head.level.node.setAttribute('aria-label', `${MIXES[o].name} level${clip ? ', too loud' : ''}`);
   });
 }
 
@@ -321,7 +328,7 @@ $('trial-progress').replaceWith(trialLevel.node);
 let testing = null;
 
 async function startTrial(o, button) {
-  testing = { slot: OUTPUTS[o].slot };
+  testing = { slot: MIXES[o].slot };
   setText($('trial-title'), TRIALS[testing.slot].title);
   heard.trial = null;
   renderTrial();
@@ -467,23 +474,25 @@ const PROGRAMS = { voicemod: 'Voicemod', discord: 'Discord', roblox: 'Roblox', o
 
 /** Who hears what twice. `now` is false if the app isn't listening at the moment. */
 function echoText({ program, channel, now }) {
-  const sound = CHANNELS[channel].name;
-  const why = `because ${sound} is on under Voice chat.`;
-  if (program === 'nvidia') {
-    const what = channel === MIC ? 'Your voice' : sound;
-    return `${what} ${now ? 'is' : 'would be'} in your NVIDIA replays twice, ${channel === MIC ? 'because Hear myself is on.' : why}`;
-  }
-  return `${program === 'discord' ? 'Your friends' : 'Other Roblox players'} ${now ? 'hear' : 'would hear'} themselves, ${why}`;
+  if (program === 'nvidia') return `Your voice ${now ? 'is' : 'would be'} in your NVIDIA replays twice, because Hear myself is on.`;
+  return `${program === 'discord' ? 'Your friends' : 'Other Roblox players'} ${now ? 'hear' : 'would hear'} themselves, because ${CHANNELS[channel].name} is on under Voice chat.`;
 }
 const stopEcho = ({ channel, output }) => act({ type: 'setCell', channel, output, cell: { ...view.settings.live.mix[channel][output], on: false } });
 
 const wrongMic = {
   voicemod: (device) => `Voicemod listens to ${device}. Choose your real mic there.`,
-  discord: (device) => `Discord uses ${device} as your mic, so b3r Mix can’t change what friends hear.`,
-  roblox: (device) => `Roblox uses ${device} as your mic, so b3r Mix can’t change what players hear.`,
+  discord: (device) => `Discord uses ${device} as your mic, so friends don’t hear your Voice chat mix.`,
+  roblox: (device) => `Roblox uses ${device} as your mic, so players don’t hear your Voice chat mix.`,
   obs: (device) => `OBS records ${device} instead of “b3r Mix Stream”.`,
-  nvidia: (device) => `NVIDIA records ${device}, so your replays don’t have the voice from b3r Mix.`,
+  nvidia: (device) => `NVIDIA records ${device} instead of “b3r Mix Replay”.`,
 };
+
+/** Asks to update the cables, and then shows the app where that gives something to choose. */
+const cableNotice = (why, program) => ({
+  text: cableProblem || (addingCables ? 'Updating the cables. Windows may ask for your permission.' : why),
+  button: 'Update the cables',
+  fix: async () => { if (await addCables()) openGuide(program); },
+});
 
 /** Every kind of notice, with the button that helps. */
 const NOTICES = {
@@ -498,11 +507,8 @@ const NOTICES = {
     text: uses.state === 'both' ? `OBS also records ${quoted(short(uses.device))}, so viewers hear everything twice.` : wrongMic[program](quoted(short(uses.device))),
     button: 'Show me how', fix: () => openGuide(program),
   }),
-  cables: () => ({
-    text: cableProblem || (addingCables ? 'Updating the cables. Windows may ask for your permission.' : 'Your cables need an update, so that other apps show clear names for them.'),
-    button: 'Update the cables',
-    fix: async () => { if (await addCables()) openGuide('discord'); },
-  }),
+  noReplay: () => cableNotice('There’s a new cable for NVIDIA. With it, sounds for your friends are in your replays only once.', 'nvidia'),
+  outdated: () => cableNotice('Your cables need an update, so that other apps show clear names for them.', 'discord'),
   ready: ({ version }) => ({ text: `b3r Mix ${version} is ready. Your sound stops for a few seconds while it installs.`, button: 'Update now', fix: updateNow, wait: 'Later' }),
   badKey: () => ({ text: 'The key for updates doesn’t work any more, so b3r Mix can’t find new versions.', button: 'Show me how', fix: openUpdates, wait: 'Later' }),
   noKey: () => ({ text: 'b3r Mix can find its updates by itself. It needs a key from your GitHub once.', button: 'Show me how', fix: openUpdates }),
@@ -516,7 +522,7 @@ function nextNotice() {
   const { notice, update, settings } = view;
   const all = [
     notice,
-    cables?.outdated && cablesUsed() && { kind: 'cables', key: 'cables' },
+    CABLE_UPDATES[cables?.state] && usesCables(STREAM, VOICE) && { kind: cables.state, key: `cables ${cables.state}` },
     ['ready', 'badKey'].includes(update.state) && !later && { kind: update.state, ...update },
     update.state === 'noKey' && { kind: 'noKey', key: 'updates' },
   ];
@@ -536,7 +542,7 @@ function renderNotice() {
   setText($('notice-fix'), button);
   setText($('notice-ignore'), wait);
   $('notice-fix').disabled = addingCables;
-  $('notice').querySelector('path').setAttribute('d', ['ready', 'noKey'].includes(notice.kind) ? NEWS : WARNING);
+  $('notice').querySelector('path').setAttribute('d', ['noReplay', 'ready', 'noKey'].includes(notice.kind) ? NEWS : WARNING);
 }
 $('notice').prepend(icon(WARNING, 22, 2.2));
 $('notice-fix').addEventListener('click', () => NOTICES[notice.kind](notice).fix());
@@ -585,8 +591,8 @@ const APPS = [
   },
   {
     id: 'nvidia', name: 'NVIDIA replays', where: 'Press Alt+Z, then Settings > Audio',
-    rows: ({ voice }) => [['Microphone', voice]],
-    tip: 'Replays have everything you hear, plus this mic. So keep only Mic on under Voice chat, and Hear myself off.',
+    rows: ({ replay }) => [['Microphone', replay]],
+    tip: 'NVIDIA already records everything you hear: your game, friends and music. This mic adds only your voice, so keep Hear myself off. If your voice is missing in a replay, press Ctrl+Alt+M, which turns NVIDIA’s mic on and off.',
   },
 ];
 const USES = {
@@ -769,7 +775,7 @@ function choice({ name, hint, onpick }) {
 const inputChoices = INPUTS.map(({ slot, name, hint }) =>
   choice({ name, hint, onpick: (input) => act({ type: 'setInput', slot, input }) }));
 const outputChoices = OUTPUTS.map(({ slot, name, hint }) =>
-  choice({ name: `${name} mix`.replace('Your headphones mix', 'Your headphones'), hint, onpick: (device) => act({ type: 'setOutput', slot, device }) }));
+  choice({ name, hint, onpick: (device) => act({ type: 'setOutput', slot, device }) }));
 
 // b3r Mix's own cables
 
@@ -797,23 +803,31 @@ async function addCables() {
   }
 }
 
-/** Whether the stream and voice chat mixes go into b3r Mix's own cables. */
-const cablesUsed = () => view.settings.devices.outputs.slice(1).every((output) => output?.name.startsWith('b3r Mix '));
+/** Whether all of these outputs go into b3r Mix's own cables. */
+const usesCables = (...outputs) => outputs.every((o) => view.settings.devices.outputs[o]?.name.startsWith('b3r Mix '));
 
-const cablesDone = () => cables?.ready && !cables.outdated && cablesUsed();
+const cablesDone = () => cables?.state === 'ready' && usesCables(STREAM, VOICE, REPLAY);
+
+/** What updating the cables does. */
+const CABLE_UPDATES = {
+  noReplay: 'It adds one for NVIDIA, so that sounds for your friends are in your replays only once.',
+  outdated: 'It names them clearly in every app, and gives Windows your own mic back as the default.',
+};
 
 function renderCables() {
+  const { steam, state } = cables ?? {};
   const done = cablesDone();
+  const noSteam = cables && !steam && state !== 'ready';
+  const update = CABLE_UPDATES[state];
   setText(cableText, cableProblem
     || (addingCables ? 'Setting up the cables. Windows may ask for your permission.'
-      : done ? 'Your cables are ready. In Discord and Roblox, choose “b3r Mix Voice” as the mic. In OBS, choose “b3r Mix Stream”.'
-        : cables && !cables.steam && !cables.ready ? 'b3r Mix can make its own cables to OBS and Discord. They use the audio driver that comes with Steam, so install Steam and open it once.'
-          : cables?.outdated ? 'Your cables need an update. It names them clearly in every app, and gives Windows your own mic back as the default. Windows will ask for your permission.'
-            : 'b3r Mix needs two cables of its own, one to OBS and one to Discord and Roblox. Windows will ask for your permission.'));
+      : done ? 'Your cables are ready. Choose “b3r Mix Voice” as the mic in Discord and Roblox, “b3r Mix Replay” in NVIDIA, and “b3r Mix Stream” in OBS.'
+        : noSteam ? 'b3r Mix can make its own cables to other apps. They use the audio driver that comes with Steam, so install Steam and open it once.'
+          : `${update ? `Your cables need an update. ${update}` : 'b3r Mix needs three cables of its own: to Discord and Roblox, to NVIDIA, and to OBS.'} Windows will ask for your permission.`));
   cableText.classList.toggle('problem', !!cableProblem);
-  setText(cableButton, done ? 'Show me how' : cables?.outdated ? 'Update the cables' : cables?.ready ? 'Use the b3r Mix cables' : 'Add the cables');
-  cableButton.classList.toggle('calm', !!done);
-  cableButton.hidden = !cables || (!cables.steam && !(cables.ready && !cables.outdated));
+  setText(cableButton, done ? 'Show me how' : update ? 'Update the cables' : state === 'ready' ? 'Use the b3r Mix cables' : 'Add the cables');
+  cableButton.classList.toggle('calm', done);
+  cableButton.hidden = !cables || noSteam;
   cableButton.disabled = addingCables;
   renderNotice();
 }
@@ -822,7 +836,7 @@ $('setup-body').append(
   el('h3', {}, 'Sounds coming in'),
   el('p', { className: 'note' }, 'Leave your apps on your headphones. b3r Mix sets how loud each one is there. An app shows up in these lists once it has played a sound.'),
   ...inputChoices.map((c) => c.node),
-  el('h3', {}, 'Where each mix goes'),
+  el('h3', {}, 'Sounds going out'),
   cableNode,
   ...outputChoices.map((c) => c.node),
 );
@@ -922,7 +936,7 @@ function describe({ text }, { state, reason }, problem, input) {
 
 function renderDevicesBar() {
   const { inputs, outputs } = view.status;
-  const all = [...INPUTS.map(({ name }, i) => [name, inputs[i], view.settings.devices.inputs[i].kind]), ...OUTPUTS.map(({ name }, o) => [o ? `${name} mix` : name, outputs[o]])];
+  const all = [...INPUTS.map(({ name }, i) => [name, inputs[i], view.settings.devices.inputs[i].kind]), ...OUTPUTS.map(({ name }, o) => [name, outputs[o]])];
   const named = (test) => all.filter(test).map(([name]) => name).join(', ');
   const unset = named(([, { state }]) => state === 'off');
   // A closed app is nothing to fix, unlike a device that is gone.
@@ -942,7 +956,7 @@ const decibels = (peak) => 20 * Math.log10(Math.max(peak, 1e-6));
 const onMeter = (peak) => Math.min(1, Math.max(0, decibels(peak) / 60 + 1));
 const FALL = 0.045;
 
-const shown = { ...silence(), cells: CHANNELS.map(() => OUTPUTS.map(() => 0)) };
+const shown = { ...silence(), cells: CHANNELS.map(() => MIXES.map(() => 0)) };
 const settle = (list, n, value) => (list[n] = Math.max(value, list[n] - FALL, 0));
 
 function renderMeters() {
@@ -955,10 +969,11 @@ function renderMeters() {
       cell.level.show(settle(shown.cells[c], o, level));
     });
   });
-  heads.forEach((head, o) => head.level.show(settle(shown.mixes, o, onMeter(heard.mixes[o]))));
+  heard.outputs.forEach((peak, o) => settle(shown.outputs, o, onMeter(peak)));
+  heads.forEach((head, o) => head.level.show(shown.outputs[o]));
   if ($('setup').open) {
     inputChoices.forEach((c, i) => c.level.show(settle(shown.inputs, i, onMeter(heard.inputs[i]))));
-    outputChoices.forEach((c, o) => c.level.show(shown.mixes[o]));
+    outputChoices.forEach((c, o) => c.level.show(shown.outputs[o]));
   }
 }
 
@@ -967,7 +982,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 async function listenToLevels() {
   try {
     heard = await invoke('meters');
-    heard.mixes.forEach((peak, o) => { if (peak >= 0.99) clippedUntil[o] = performance.now() + 1500; });
+    heard.outputs.forEach((peak, o) => { if (peak >= 0.99) clippedUntil[o] = performance.now() + 1500; });
     renderMeters();
     renderHeads();
     setText(rows[MUSIC].source, sourceText(MUSIC));

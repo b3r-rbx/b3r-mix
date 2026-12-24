@@ -54,6 +54,7 @@ fn device_name(cable: Cable) -> &'static str {
     match cable {
         Cable::Stream => "B3RMIXSTREAM",
         Cable::Voice => "B3RMIXDISCORD",
+        Cable::Replay => "B3RMIXREPLAY",
     }
 }
 
@@ -81,26 +82,17 @@ pub fn create() -> std::result::Result<(), CableError> {
         let mut defaults = Defaults::remember()?;
         defaults.0.retain(|default| default.is_wanted());
         let steam_has_it = exists(FOR_STEAM);
-        let ends = || Cable::ALL.map(|cable| endpoints(cable).ok().flatten());
-        let mut found = ends();
-        // Installing the driver again would make them new devices, and other apps would lose
-        // sight of the ones they use.
-        if found.iter().any(Option::is_none) {
-            for cable in Cable::ALL {
-                if !exists(device_name(cable)) {
-                    add_device(cable)?;
-                }
+        let ends = |cable| endpoints(cable).ok().flatten();
+        let missing: Vec<Cable> = Cable::ALL.into_iter().filter(|cable| ends(*cable).is_none()).collect();
+        for cable in &missing {
+            if !exists(device_name(*cable)) {
+                add_device(*cable)?;
             }
+        }
+        // The first time, Windows doesn't have the driver yet.
+        if !missing.iter().all(|cable| use_known_driver(*cable).is_ok()) {
             install_driver(&driver.to_string_lossy())?;
-
-            // Windows needs a moment to turn them into sound devices.
             let start = Instant::now();
-            while found.iter().any(Option::is_none) && start.elapsed() < APPEAR {
-                std::thread::sleep(Duration::from_millis(250));
-                found = ends();
-            }
-            // A new device can become the default all by itself.
-            defaults.restore();
             while !steam_has_it && !exists(FOR_STEAM) && start.elapsed() < FOR_STEAM_APPEARS {
                 std::thread::sleep(Duration::from_millis(250));
             }
@@ -109,12 +101,23 @@ pub fn create() -> std::result::Result<(), CableError> {
             // The cables work without this, too.
             let _ = remove_devices(FOR_STEAM);
         }
-        let mut result = Ok(());
-        for (cable, ends) in Cable::ALL.into_iter().zip(&found) {
-            result = result.and(match ends {
-                Some(ends) => prepare(ends, cable).map_err(CableError::from),
+
+        let prepare_all = || {
+            let each = Cable::ALL.map(|cable| match ends(cable) {
+                Some(ends) => prepare(&ends, cable).map_err(CableError::from),
                 None => Err(CableError::NotShown),
             });
+            each.into_iter().collect::<std::result::Result<(), _>>()
+        };
+        // Windows needs a while to turn them into sound devices, and in between it can take
+        // one away again for a moment.
+        let start = Instant::now();
+        let mut result = prepare_all();
+        while result.is_err() && start.elapsed() < APPEAR {
+            // A new device can become the default all by itself.
+            defaults.restore();
+            std::thread::sleep(Duration::from_millis(250));
+            result = prepare_all();
         }
         let start = Instant::now();
         let mut changed = start;
@@ -303,14 +306,27 @@ unsafe fn add_device(cable: Cable) -> Result<()> {
     SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set.0, Some(&device))
 }
 
+/// Gives a device the driver that the other cables run on already, and leaves those alone.
+unsafe fn use_known_driver(cable: Cable) -> Result<()> {
+    let (set, found) = devices(device_name(cable))?;
+    let mut restart = Default::default();
+    found.iter().try_for_each(|device| {
+        DiInstallDevice(None, set.0, device, None, Default::default(), Some(&mut restart))
+    })
+}
+
+/// Installs it for every device that needs it. Any that has it already becomes a new device
+/// for Windows, and the apps that use it lose sight of it.
 unsafe fn install_driver(file: &str) -> Result<()> {
     let (file, hardware) = (wide(file), wide(HARDWARE_ID));
+    // Otherwise Windows would open a window about it and wait.
+    let mut restart = Default::default();
     let done = UpdateDriverForPlugAndPlayDevicesW(
         None,
         PCWSTR(hardware.as_ptr()),
         PCWSTR(file.as_ptr()),
         Default::default(),
-        None,
+        Some(&mut restart),
     );
     match done {
         // Every device already has this driver.
@@ -374,25 +390,30 @@ unsafe fn rename(end: &IMMDevice, name: &str) -> Result<()> {
 const DRIVER_NAME: PROPERTYKEY =
     PROPERTYKEY { fmtid: GUID::from_u128(0xb3f8fa53_0004_438e_9003_51a46e139bfc), pid: 6 };
 
+/// Only changes what isn't right yet, because that cuts off the apps that use the cable.
 unsafe fn prepare(ends: &[IMMDevice; 2], cable: Cable) -> Result<()> {
-    let (set, found) = devices(device_name(cable))?;
-    for mut device in found {
-        let name = bytes(&wide(cable.name()));
-        SetupDiSetDeviceRegistryPropertyW(set.0, &mut device, SPDRP_FRIENDLYNAME, Some(&name))?;
+    let name = |end: &IMMDevice| wasapi::Device::from_immdevice(end.clone())?.get_friendlyname();
+    if !ends.iter().all(|end| name(end).is_ok_and(|name| cable.is_clear(&name))) {
+        let (set, found) = devices(device_name(cable))?;
+        for mut device in found {
+            let name = bytes(&wide(cable.name()));
+            SetupDiSetDeviceRegistryPropertyW(set.0, &mut device, SPDRP_FRIENDLYNAME, Some(&name))?;
+        }
+        ends.iter().try_for_each(|end| rename(end, cable.name()))?;
     }
-    ends.iter().try_for_each(|end| prepare_end(end, cable))
+    ends.iter().try_for_each(|end| prepare_end(end))
 }
 
-unsafe fn prepare_end(end: &IMMDevice, cable: Cable) -> Result<()> {
-    rename(end, cable.name())?;
-
-    let id = end.GetId()?;
-    let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
+unsafe fn prepare_end(end: &IMMDevice) -> Result<()> {
     let (device, mix) = (format(16, false), format(32, true));
-    let set = policy.set_device_format(PCWSTR(id.0), &device.Format, &mix.Format).ok();
-    CoTaskMemFree(Some(id.0 as _));
-    set?;
-
+    let now = wasapi::Device::from_immdevice(end.clone()).and_then(|end| end.get_device_format());
+    if !now.is_ok_and(|now| now == device.into()) {
+        let id = end.GetId()?;
+        let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
+        let set = policy.set_device_format(PCWSTR(id.0), &device.Format, &mix.Format).ok();
+        CoTaskMemFree(Some(id.0 as _));
+        set?;
+    }
     let volume: IAudioEndpointVolume = end.Activate(CLSCTX_ALL, None)?;
     volume.SetMasterVolumeLevel(0.0, std::ptr::null())?;
     volume.SetMute(false, std::ptr::null())

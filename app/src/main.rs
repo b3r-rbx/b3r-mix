@@ -76,7 +76,7 @@ fn devices() -> Result<DeviceList, String> {
 
 #[tauri::command(async)]
 fn cables() -> Cables {
-    cables::state()
+    cables::look()
 }
 
 /// Makes b3r Mix's own cables, after Windows asked for permission, and uses them.

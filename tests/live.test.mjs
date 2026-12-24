@@ -132,16 +132,37 @@ test('one button adds the cables', async () => {
   assert.deepEqual(await defaults(), usual, 'the default devices stay the same');
   const { recording } = await probe('list');
   const added = recording.map(({ name }) => name).filter((name) => !name.includes('VB-Audio')).sort();
-  assert.equal(added.length, 2, `only the two cables are new: ${added}`);
-  assert.match(added[0], /^b3r Mix Stream \((\d- )?b3r Mix Stream\)$/);
-  assert.match(added[1], /^b3r Mix Voice \((\d- )?b3r Mix Voice\)$/);
+  assert.equal(added.length, 3, `only the three cables are new: ${added}`);
+  for (const [n, name] of ['b3r Mix Replay', 'b3r Mix Stream', 'b3r Mix Voice'].entries()) {
+    assert.match(added[n], new RegExp(`^${name} \\((\\d- )?${name}\\)$`));
+  }
+});
 
-  // Pressing it again, as an update does, keeps the devices that OBS and Discord know.
+test('updating the cables leaves the ones that other apps use alone', async () => {
   const ids = () => probe('list').then((list) => list.recording.map(({ id }) => id).sort());
-  const before = await ids();
+  const all = await ids();
   await run(APP, ['--add-cables']);
-  assert.deepEqual(await ids(), before);
+  assert.deepEqual(await ids(), all);
+
+  // Version 0.3 had no cable for replays.
+  await close();
+  await run('pnputil', ['/remove-device', 'ROOT\\B3RMIXREPLAY\\0000']);
+  await sleep(2000);
+  const before = await ids();
+  assert.equal(before.length, all.length - 1);
+  const friend = await pretend('Discord.exe', 'listen', 'recording', await recordable('b3r Mix Voice'), 90, 700);
+  await open();
+  await page.getByText('There’s a new cable for NVIDIA.').waitFor();
+  await shoot('live-new-cable');
+  await button('Update the cables').click();
+  await page.locator('#guide-nvidia.here').getByText('b3r Mix Replay').waitFor({ timeout: 60_000 });
+  const after = await ids();
+  assert.deepEqual(before.filter((id) => !after.includes(id)), [], 'the others are still the same devices');
+  assert.equal(after.length, all.length);
   assert.deepEqual(await defaults(), usual);
+  await page.locator('#guide-discord').getByText('Set up right').waitFor({ timeout: 10_000 });
+  assert.equal(friend.exitCode, null, 'nobody was cut off');
+  friend.kill();
 });
 
 test('OBS gets the game, without gaps', async () => {
@@ -276,6 +297,57 @@ test('friends hear the mic through the voice cable', async () => {
   await button('Undo changes').click();
 });
 
+test('replays have every sound exactly once, even with music for friends', async () => {
+  const hz = { voice: 500, game: 700, friend: 900, music: 1100, video: 1300 };
+  // Nobody listens to the stream now, so its cable can stand in for Voicemod's mic.
+  const cable = (await probe('list')).playback.find(({ name }) => name.startsWith('b3r Mix Stream')).name;
+  await button('Sound setup').click();
+  await choose(/^Stream mix/, 'Nothing');
+  await choose(/^Voicemod/, 'b3r Mix Stream');
+  await button('Done').click();
+  const playing = [
+    await pretend('VoicemodV3.exe', 'tone', cable, hz.voice, 0.1, 90),
+    await pretend('Discord.exe', 'tone', headphones, hz.friend, 0.2, 90),
+    await pretend('Spotify.exe', 'tone', headphones, hz.music, 0.2, 90),
+    await pretend('chrome.exe', 'tone', headphones, hz.video, 0.2, 90),
+  ];
+  await button('Compressor').click();
+  await button('Lower music when I talk').click();
+  await button('Music to Voice chat').click();
+  await page.getByRole('slider', { name: 'Music volume in Voice chat' }).fill('50');
+
+  // With this mic, NVIDIA would have the music twice.
+  const wrong = await pretend('nvcontainer.exe', 'listen', 'recording', await recordable('b3r Mix Voice'), 60, 700);
+  await page.getByText('NVIDIA records “b3r Mix Voice” instead of “b3r Mix Replay”.').waitFor({ timeout: 10_000 });
+  await shoot('live-replay-mic');
+  await button('Show me how').click();
+  wrong.kill();
+  const state = page.locator('#guide-nvidia .state');
+  await state.getByText('Not open').waitFor({ timeout: 10_000 });
+
+  // It records everything you hear, and one mic.
+  const nvidia = async (...from) => JSON.parse((await run(join(temp, 'nvcontainer.exe'), ['listen', ...from, '8', ...Object.values(hz).map(String)])).stdout);
+  const recording = Promise.all([nvidia('playback', headphones), nvidia('recording', await recordable('b3r Mix Replay'))]);
+  await state.getByText('Set up right').waitFor({ timeout: 8000 });
+  const [desktop, mic] = await recording;
+  await button('Done').click();
+  const friends = await hear('b3r Mix Voice', ...Object.values(hz));
+  playing.forEach((one) => one.kill());
+  console.log(`b3r Mix: a replay has ${JSON.stringify({ desktop, mic })}, and friends hear ${JSON.stringify(friends)}`);
+  const sounds = (heard) => Object.keys(hz).filter((name) => heard[hz[name]] > 0.004);
+  assert.deepEqual(sounds(desktop), ['game', 'friend', 'music', 'video']);
+  assert.deepEqual(sounds(mic), ['voice']);
+  assert.deepEqual(sounds(friends), ['voice', 'music']);
+  // The compressor changed it, for both.
+  about(mic[hz.voice], friends[hz.voice]);
+  assert.ok(Math.abs(mic[hz.voice] - 0.1 * 0.81) > 0.005, `${mic[hz.voice]}`);
+
+  await button('Lower music when I talk').click();
+  await button('Sound setup').click();
+  await choose(/^Voicemod/, 'Nothing');
+  await choose(/^Stream mix/, 'b3r Mix Stream');
+});
+
 test('adds little delay', async () => {
   const beeps = await pretend('fake-beeper.exe', 'beep', headphones, 60);
   await sleep(1500);
@@ -309,7 +381,7 @@ test('a block switches the sound off', async () => {
 });
 
 test('a global hotkey works from outside the app', async () => {
-  await run('powershell', ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^%m')"]);
+  await run('powershell', ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^%v')"]);
   await button('Unmute Mic everywhere').waitFor({ timeout: 5000 });
 });
 
@@ -368,7 +440,7 @@ test('installs, updates, and uninstalling leaves nothing behind', async () => {
   const folder = join(process.env.LOCALAPPDATA, 'b3r Mix');
   const cables = async () => (await probe('list')).recording.filter(({ name }) => /b3r Mix|Steam/.test(name)).map(({ id }) => id).sort();
   const own = await cables();
-  assert.equal(own.length, 2);
+  assert.equal(own.length, 3);
   await run(installer, ['/S']);
   const first = spawn(join(folder, 'b3r-mix.exe'), { stdio: 'ignore' });
   await sleep(6000);

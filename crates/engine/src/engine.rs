@@ -8,7 +8,7 @@
 use crate::backend::{self, Run};
 use crate::listeners::{self, Statuses};
 use crate::mixer::{Mixer, SILENCE};
-use crate::model::{DeviceRef, Devices, Input, OutputSlot, Settings, CHANNELS, INPUTS, MIXES};
+use crate::model::{DeviceRef, Devices, Input, OutputSlot, Settings, CHANNELS, INPUTS, OUTPUTS};
 use crate::puller::Puller;
 use crate::ring::Ring;
 use crate::trial::{self, Trial};
@@ -43,7 +43,7 @@ pub enum StreamStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub inputs: [StreamStatus; INPUTS],
-    pub outputs: [StreamStatus; MIXES],
+    pub outputs: [StreamStatus; OUTPUTS],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -77,7 +77,7 @@ pub struct DeviceList {
 pub struct Meters {
     pub inputs: [f32; INPUTS],
     pub channels: [f32; CHANNELS],
-    pub mixes: [f32; MIXES],
+    pub outputs: [f32; OUTPUTS],
     pub ducked: bool,
     pub trial: Option<trial::Report>,
 }
@@ -125,10 +125,10 @@ pub(crate) struct Shared {
     pub settings: Mutex<Arc<Settings>>,
     pub apps: [Mutex<Rings>; INPUTS],
     inputs: [Arc<Ring>; INPUTS],
-    outputs: [Arc<Ring>; MIXES],
+    outputs: [Arc<Ring>; OUTPUTS],
     input_peaks: [Peak; INPUTS],
     channel_peaks: [Peak; CHANNELS],
-    mix_peaks: [Peak; MIXES],
+    output_peaks: [Peak; OUTPUTS],
     ducked: AtomicBool,
     duck_gain: AtomicU32,
     /// Where a copy of one mix goes while it's tested.
@@ -157,7 +157,7 @@ pub struct Engine {
     apps: Arc<Statuses>,
     devices: Devices,
     inputs: [Option<Worker>; INPUTS],
-    outputs: [Option<Worker>; MIXES],
+    outputs: [Option<Worker>; OUTPUTS],
     trial: Option<Trial>,
 }
 
@@ -172,7 +172,7 @@ impl Engine {
             outputs: Default::default(),
             input_peaks: Default::default(),
             channel_peaks: Default::default(),
-            mix_peaks: Default::default(),
+            output_peaks: Default::default(),
             ducked: AtomicBool::new(false),
             duck_gain: AtomicU32::new(1f32.to_bits()),
             tap: Mutex::default(),
@@ -256,7 +256,7 @@ impl Engine {
         Meters {
             inputs: std::array::from_fn(|i| s.input_peaks[i].take()),
             channels: std::array::from_fn(|i| s.channel_peaks[i].take()),
-            mixes: std::array::from_fn(|i| s.mix_peaks[i].take()),
+            outputs: std::array::from_fn(|i| s.output_peaks[i].take()),
             ducked: s.ducked.load(Ordering::Relaxed),
             trial: self.trial.as_ref().map(Trial::report),
         }
@@ -291,7 +291,7 @@ fn mix_forever(shared: &Shared) {
     let mut mixer = Mixer::default();
     let mut sources = shared.inputs.clone().map(Source::new);
     let mut inputs = [SILENCE; INPUTS];
-    let mut outputs = [SILENCE; MIXES];
+    let mut outputs = [SILENCE; OUTPUTS];
     let mut playback = Vec::with_capacity(BLOCK);
     let mut for_you;
     let mut settings = lock(&shared.settings).clone();
@@ -333,7 +333,7 @@ fn mix_forever(shared: &Shared) {
         };
         raise(&shared.input_peaks, &levels.inputs);
         raise(&shared.channel_peaks, &levels.channels);
-        raise(&shared.mix_peaks, &levels.mixes);
+        raise(&shared.output_peaks, &levels.outputs);
         shared.ducked.store(levels.ducked, Ordering::Relaxed);
         shared.duck_gain.store(levels.duck_gain.to_bits(), Ordering::Relaxed);
     }

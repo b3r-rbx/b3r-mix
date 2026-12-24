@@ -1,7 +1,8 @@
-//! The audio side of b3r Mix: five channels mixed into three separate outputs.
+//! The audio side of b3r Mix: five channels mixed into three separate mixes, and your
+//! voice by itself for replays.
 //!
 //! [`model`] holds everything the person can change, [`mixer`] turns sound and
-//! settings into the three mixes, and [`engine`] runs it live on real devices.
+//! settings into the outputs, and [`engine`] runs it live on real devices.
 
 pub mod apps;
 pub mod cables;

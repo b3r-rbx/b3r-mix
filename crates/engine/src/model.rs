@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 
 pub const CHANNELS: usize = 5;
 pub const MIXES: usize = 3;
+/// One more than there are mixes, because of [`REPLAY`].
+pub const OUTPUTS: usize = 4;
 /// One more than there are channels, because the mic has two.
 pub const INPUTS: usize = 6;
 
@@ -19,6 +21,9 @@ pub const HEADPHONES: usize = 0;
 pub const STREAM: usize = 1;
 /// What friends hear, in Discord or in a game.
 pub const VOICE: usize = 2;
+/// Your voice as friends hear it, and nothing else. For programs that record everything
+/// you hear by themselves, such as NVIDIA. With another sound in it they'd have that twice.
+pub const REPLAY: usize = 3;
 
 /// One sound going to one place.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -259,7 +264,7 @@ impl Hotkeys {
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self { mic: "Ctrl+Alt+KeyM".into(), discord: "Ctrl+Alt+KeyD".into(), backup: "Ctrl+Alt+KeyB".into() }
+        Self { mic: "Ctrl+Alt+KeyV".into(), discord: "Ctrl+Alt+KeyD".into(), backup: "Ctrl+Alt+KeyB".into() }
     }
 }
 
@@ -317,10 +322,12 @@ pub enum OutputSlot {
     Headphones,
     Stream,
     Voice,
+    Replay,
 }
 
 impl OutputSlot {
-    pub const ALL: [OutputSlot; MIXES] = [OutputSlot::Headphones, OutputSlot::Stream, OutputSlot::Voice];
+    pub const ALL: [OutputSlot; OUTPUTS] =
+        [OutputSlot::Headphones, OutputSlot::Stream, OutputSlot::Voice, OutputSlot::Replay];
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -329,7 +336,7 @@ pub struct Devices {
     /// In the order of [`InputSlot::ALL`].
     pub inputs: [Input; INPUTS],
     /// In the order of [`OutputSlot::ALL`].
-    pub outputs: [Option<DeviceRef>; MIXES],
+    pub outputs: [Option<DeviceRef>; OUTPUTS],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -426,6 +433,16 @@ impl Settings {
         }
     }
 
+    /// How loud a sound is in an output. `None` if it isn't in there at all.
+    pub fn volume(&self, channel: usize, output: usize) -> Option<u8> {
+        let cell = match (channel, output) {
+            (MIC, REPLAY) => self.live.mix[MIC][VOICE],
+            (_, REPLAY) => return None,
+            _ => self.live.mix[channel][output],
+        };
+        (cell.on && !self.muted[channel]).then_some(cell.vol)
+    }
+
     /// Apps play straight to the headphones, and b3r Mix only sets their volume.
     pub fn plays_itself(&self, channel: usize) -> bool {
         let slot = match channel {
@@ -447,6 +464,7 @@ impl Settings {
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         let mut saved = serde_json::from_str(text)?;
         add_browser(&mut saved);
+        add_replay(&mut saved);
         serde_json::from_value(saved)
     }
 
@@ -474,6 +492,21 @@ fn add_browser(saved: &mut Value) {
             let heard = inputs[InputSlot::Game as usize]["kind"] == "others";
             inputs.push(json!({ "kind": if heard { "browsers" } else { "none" } }));
         }
+    }
+}
+
+/// Version 0.4 brought the cable for replays, so older decisions to ignore a warning about
+/// them no longer fit. It also stopped using the shortcut that NVIDIA has for its own mic.
+fn add_replay(saved: &mut Value) {
+    match saved.pointer_mut("/devices/outputs") {
+        Some(Value::Array(outputs)) if outputs.len() == REPLAY => outputs.push(Value::Null),
+        _ => return,
+    }
+    if let Some(Value::Array(ignored)) = saved.get_mut("ignored") {
+        ignored.retain(|key| !key.as_str().is_some_and(|key| key.contains("nvidia")));
+    }
+    if let Some(mic) = saved.pointer_mut("/hotkeys/mic").filter(|mic| *mic == "Ctrl+Alt+KeyM") {
+        *mic = json!(Hotkeys::default().mic);
     }
 }
 
@@ -557,6 +590,25 @@ mod tests {
         assert_eq!(new.devices.inputs[InputSlot::Browser as usize], Input::Browsers);
         assert_eq!(new.live.clean, Settings::default().live.clean);
         assert_eq!(new.presets, Settings::default().presets);
+    }
+
+    #[test]
+    fn settings_from_before_the_cable_for_replays_still_work() {
+        let mut s = Settings::default();
+        s.apply(Action::SetOutput {
+            slot: OutputSlot::Voice,
+            device: Some(DeviceRef { id: "x".into(), name: "b3r Mix Voice".into() }),
+        });
+        s.apply(Action::IgnoreWarning { key: "app discord".into() });
+        let mut old = serde_json::to_value(&s).unwrap();
+        old["devices"]["outputs"].as_array_mut().unwrap().pop();
+        old["ignored"] = json!(["app discord", "echo nvidia 3 2"]);
+        old["hotkeys"]["mic"] = json!("Ctrl+Alt+KeyM");
+        assert_eq!(Settings::from_json(&old.to_string()).unwrap(), s);
+
+        // Whoever picks it from now on wants it.
+        s.apply(Action::SetHotkey { id: HotkeyId::Mic, keys: "Ctrl+Alt+KeyM".into() });
+        assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
     }
 
     #[test]

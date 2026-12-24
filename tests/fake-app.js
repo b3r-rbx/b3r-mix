@@ -13,21 +13,21 @@
   const view = {
     settings: {
       preset: 'streaming', presets, live: copy(presets.streaming), muted: [false, false, false, false, false], source: 'voicemod',
-      duck: { on: true, to: 35 }, hotkeys: { mic: 'Ctrl+Alt+KeyM', discord: 'Ctrl+Alt+KeyD', backup: 'Ctrl+Alt+KeyB' },
-      devices: { inputs: [none, none, none, none, none, none], outputs: [null, null, null] }, ignored: [],
+      duck: { on: true, to: 35 }, hotkeys: { mic: 'Ctrl+Alt+KeyV', discord: 'Ctrl+Alt+KeyD', backup: 'Ctrl+Alt+KeyB' },
+      devices: { inputs: [none, none, none, none, none, none], outputs: [null, null, null, null] }, ignored: [],
     },
-    voicemodLost: false, loops: [false, false, false], takenHotkeys: [], version: '0.3.0', update: { state: 'newest' },
+    voicemodLost: false, loops: [false, false, false, false], takenHotkeys: [], version: '0.3.0', update: { state: 'newest' },
   };
   const fake = {
     view,
     calls: [],
-    levels: { inputs: [0, 0, 0, 0, 0, 0], channels: [0.3, 0.25, 0.1, 0.05, 0.15], mixes: [0.2, 0.35, 0.3], ducked: true, trial: null },
+    levels: { inputs: [0, 0, 0, 0, 0, 0], channels: [0.3, 0.25, 0.1, 0.05, 0.15], outputs: [0.2, 0.35, 0.3, 0.3], ducked: true, trial: null },
     devices: { recording: [], playback: [], apps: [] },
-    cables: { steam: true, ready: false },
+    cables: { steam: true, state: 'missing' },
     /** Why commands that change something in Windows fail, if they should. */
     refuse: null,
     guide: {
-      names: { mic: null, headphones: null, stream: null, voice: null }, speakers: null, mic: null,
+      names: { mic: null, headphones: null, stream: null, voice: null, replay: null }, speakers: null, mic: null,
       apps: ['voicemod', 'discord', 'roblox', 'obs', 'nvidia'].map((program) => ({ program, uses: { state: 'closed' } })), echoes: [],
     },
     /** What's wrong, the most important first, with a key each. */
@@ -37,7 +37,7 @@
     show() { listeners.forEach((f) => f({ payload: snapshot() })); },
   };
   const listeners = [];
-  const slots = { inputs: ['voicemod', 'backup', 'game', 'discord', 'music', 'browser'], outputs: ['headphones', 'stream', 'voice'] };
+  const slots = { inputs: ['voicemod', 'backup', 'game', 'discord', 'music', 'browser'], outputs: ['headphones', 'stream', 'voice', 'replay'] };
 
   function snapshot() {
     const s = view.settings;
@@ -77,10 +77,10 @@
     cables: () => copy(fake.cables),
     add_cables: () => {
       if (fake.refuse) throw fake.refuse;
-      const own = ['b3r Mix Stream', 'b3r Mix Voice'].map((name) => `${name} (${name})`).map((name) => ({ id: name, name }));
-      fake.cables = { ...fake.cables, ready: true, outdated: false };
+      const own = ['b3r Mix Stream', 'b3r Mix Voice', 'b3r Mix Replay'].map((name) => `${name} (${name})`).map((name) => ({ id: name, name }));
+      fake.cables = { ...fake.cables, state: 'ready' };
       fake.devices.playback.push(...own.map((device) => ({ ...device, isDefault: false })));
-      view.settings.devices.outputs.splice(1, 2, ...own);
+      view.settings.devices.outputs.splice(1, 3, ...own);
       return snapshot();
     },
     guide: () => copy(fake.guide),

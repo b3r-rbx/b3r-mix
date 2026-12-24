@@ -5,6 +5,7 @@ Discord, music and browser) into three separate mixes: one for your headphones, 
 your stream, and one for voice chat in Discord or Roblox.
 
 - An on/off button and a volume for every sound in every mix
+- NVIDIA replays with your game, your friends, your music and your voice, each only once
 - Works with Voicemod, with one click or a hotkey to switch to your real mic
 - Lowers the music while you talk
 - **Test** records five seconds of what viewers or friends get and plays them to you
@@ -48,8 +49,9 @@ Good to know:
 - If you send games or music to your friends, turn off Discord's noise suppression, or it
   removes them.
 - NVIDIA Instant Replay records everything you hear plus one mic. Give it **b3r Mix
-  Voice**, keep only Mic on under Voice chat, and keep Hear myself off, or sounds are in
-  your replays twice.
+  Replay**. That is your voice the way friends hear it, and never has another sound in it.
+  So nothing is in your replays twice, even while you play music for friends. Only Hear
+  myself has to stay off.
 - Friends who watch a game that you share in Discord hear it as loud as you do.
 - In the Windows sound settings, under Communications, choose "Do nothing", or Windows
   lowers other sounds during calls.

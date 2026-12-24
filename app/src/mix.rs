@@ -7,7 +7,7 @@ use b3rmix_engine::engine::{is_running, list_devices, Engine, Meters, Status, St
 use b3rmix_engine::guide::{best_default, Guide, Seen, Warning};
 use b3rmix_engine::model::{
     Action, DeviceRef, Devices, HotkeyId, Hotkeys, Input, InputSlot, MicSource, OutputSlot, Settings,
-    DISCORD, MIC, MIXES,
+    DISCORD, MIC, OUTPUTS,
 };
 use b3rmix_engine::setup;
 use serde::Serialize;
@@ -16,11 +16,15 @@ use std::time::{Duration, Instant};
 
 const VOICEMOD_CHECK: Duration = Duration::from_secs(2);
 
-/// The cables that exist, with the mix that belongs in each.
+/// The cables that exist, with the output that belongs in each.
 fn own_cables() -> impl Iterator<Item = (OutputSlot, DeviceRef)> {
-    [(OutputSlot::Stream, Cable::Stream), (OutputSlot::Voice, Cable::Voice)]
-        .into_iter()
-        .filter_map(|(slot, cable)| Some((slot, find(cable)?.playback)))
+    [
+        (OutputSlot::Stream, Cable::Stream),
+        (OutputSlot::Voice, Cable::Voice),
+        (OutputSlot::Replay, Cable::Replay),
+    ]
+    .into_iter()
+    .filter_map(|(slot, cable)| Some((slot, find(cable)?.playback)))
 }
 
 /// Everything the window shows, apart from the meters.
@@ -30,8 +34,8 @@ pub struct View {
     version: &'static str,
     settings: Settings,
     changed: bool,
-    /// Mixes that would feed back into themselves.
-    loops: [bool; MIXES],
+    /// Outputs that would feed back into themselves.
+    loops: [bool; OUTPUTS],
     taken_hotkeys: Vec<HotkeyId>,
     #[serde(flatten)]
     now: Now,
@@ -110,7 +114,7 @@ impl Mix {
         }
     }
 
-    /// Sends the stream and voice chat mixes into b3r Mix's own cables.
+    /// Sends everything for other apps into b3r Mix's own cables.
     pub fn use_cables(&mut self) {
         for (slot, device) in own_cables() {
             self.apply(Action::SetOutput { slot, device: Some(device) });

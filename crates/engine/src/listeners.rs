@@ -6,7 +6,7 @@ use crate::backend::{self, Session, Sessions};
 use crate::engine::{lock, spawn, Shared, StreamStatus, Worker};
 use crate::level::{self, Track, GENTLE_DB, QUICK_DB, QUIETEST, STEP};
 use crate::mixer::volume_gain;
-use crate::model::{Input, Settings, HEADPHONES, INPUTS, MIXES, MUSIC};
+use crate::model::{Input, Settings, HEADPHONES, INPUTS, MUSIC, STREAM, VOICE};
 use crate::programs::Program;
 use crate::ring::Ring;
 use crate::{Frame, SAMPLE_RATE};
@@ -204,10 +204,8 @@ fn channel_of(slot: usize) -> Option<usize> {
 
 /// Whether the stream or friends get this sound too.
 fn heard_elsewhere(slot: usize, settings: &Settings) -> bool {
-    channel_of(slot).is_some_and(|channel| {
-        let on = |mix: usize| mix != HEADPHONES && settings.live.mix[channel][mix].on;
-        !settings.muted[channel] && (0..MIXES).any(on)
-    })
+    let heard = |channel| [STREAM, VOICE].iter().any(|mix| settings.volume(channel, *mix).is_some());
+    channel_of(slot).is_some_and(heard)
 }
 
 /// How loud a channel should be in the headphones right now.
@@ -219,8 +217,7 @@ fn wanted(slot: usize, settings: &Settings, shared: &Shared) -> f32 {
 /// How loud the person wants a channel to be in the headphones.
 fn chosen(slot: usize, settings: &Settings, duck_gain: f32) -> f32 {
     let Some(channel) = channel_of(slot) else { return 1.0 };
-    let cell = settings.live.mix[channel][HEADPHONES];
-    let gain = if cell.on && !settings.muted[channel] { volume_gain(cell.vol) } else { 0.0 };
+    let gain = settings.volume(channel, HEADPHONES).map_or(0.0, volume_gain);
     if channel == MUSIC {
         gain * duck_gain
     } else {

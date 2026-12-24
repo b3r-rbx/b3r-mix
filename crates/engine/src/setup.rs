@@ -1,7 +1,7 @@
 //! Helps with choosing sound devices.
 
 use crate::engine::{DeviceInfo, DeviceList};
-use crate::model::{DeviceRef, Devices, Input, InputSlot, OutputSlot, MIXES};
+use crate::model::{DeviceRef, Devices, Input, InputSlot, OutputSlot, OUTPUTS};
 
 /// Words in the names of devices that only exist in software.
 const VIRTUAL: [&str; 8] =
@@ -45,9 +45,9 @@ pub fn choose_apps(devices: &mut Devices) {
     devices.inputs[InputSlot::Browser as usize] = Input::Browsers;
 }
 
-/// Which mixes are sent to a device that is also listened to. Those would hear
-/// themselves, over and over.
-pub fn loops(devices: &Devices) -> [bool; MIXES] {
+/// Which outputs go to a device that is also listened to. Those would hear themselves,
+/// over and over.
+pub fn loops(devices: &Devices) -> [bool; OUTPUTS] {
     std::array::from_fn(|slot| {
         let Some(output) = &devices.outputs[slot] else { return false };
         devices.inputs.iter().any(|input| match input {
@@ -125,15 +125,16 @@ mod tests {
             "Headset (WH-1000XM4)",
             "CABLE-B Input (VB-Audio Cable B)",
             "CABLE Input (VB-Audio Virtual Cable)",
+            "b3r Mix Replay (b3r Mix Replay)",
         ];
         let mut devices = Devices { outputs: outputs.map(|name| Some(device(name))), ..Devices::default() };
         devices.inputs[1] = Input::Recording(device("Headset (WH-1000XM4)"));
         devices.inputs[2] = Input::Recording(device("CABLE-A Output (VB-Audio Cable A)"));
-        assert_eq!(loops(&devices), [false; 3]);
+        assert_eq!(loops(&devices), [false; OUTPUTS]);
 
         devices.inputs[3] = Input::Recording(device("CABLE Output (VB-Audio Virtual Cable)"));
         devices.inputs[4] = Input::Playback(device("Headset (WH-1000XM4)"));
-        assert_eq!(loops(&devices), [true, false, true]);
+        assert_eq!(loops(&devices), [true, false, true, false]);
     }
 
     #[test]

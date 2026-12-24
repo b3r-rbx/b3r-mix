@@ -5,7 +5,7 @@ use crate::apps::Process;
 use crate::backend;
 use crate::cables::is_poor_default;
 use crate::engine::{list_devices, AppInfo, DeviceInfo, DeviceList};
-use crate::model::{DeviceRef, Devices, Input, InputSlot, Settings, HEADPHONES, MIC, STREAM, VOICE};
+use crate::model::{DeviceRef, Devices, Input, InputSlot, Settings, HEADPHONES, MIC, REPLAY, STREAM, VOICE};
 use crate::programs::Program;
 use crate::setup::{is_virtual, other_end, real_device, same_cable};
 use serde::Serialize;
@@ -77,6 +77,7 @@ pub struct Names {
     pub headphones: Option<String>,
     pub stream: Option<String>,
     pub voice: Option<String>,
+    pub replay: Option<String>,
 }
 
 /// Worth telling even when nobody opened the guide.
@@ -125,7 +126,7 @@ impl Guide {
             names,
             speakers: usual_speakers(devices, list),
             mic: usual_mic(devices, list),
-            echoes: apps.iter().flat_map(|app| echoes(app, settings)).collect(),
+            echoes: apps.iter().filter_map(|app| echo(app, settings)).collect(),
             apps,
         }
     }
@@ -145,12 +146,13 @@ impl Guide {
 
 impl Names {
     fn new(devices: &Devices, list: &DeviceList) -> Self {
-        let cable = |mix: usize| Some(other_end(devices.outputs[mix].as_ref()?, list)?.name);
+        let cable = |output: usize| Some(other_end(devices.outputs[output].as_ref()?, list)?.name);
         Self {
             mic: own_mic(devices, list).map(|mic| mic.name),
             headphones: devices.outputs[HEADPHONES].as_ref().map(|d| d.name.clone()),
             stream: cable(STREAM),
             voice: cable(VOICE),
+            replay: cable(REPLAY),
         }
     }
 
@@ -159,7 +161,8 @@ impl Names {
         match program {
             Program::Voicemod => &self.mic,
             Program::Obs => &self.stream,
-            Program::Discord | Program::Roblox | Program::Nvidia => &self.voice,
+            Program::Discord | Program::Roblox => &self.voice,
+            Program::Nvidia => &self.replay,
         }
     }
 }
@@ -222,8 +225,8 @@ fn look_at(
         return App { program, uses: Uses::Nothing };
     }
     let own: Vec<&AppInfo> = list.apps.iter().filter(|a| Program::of(&a.exe) == Some(program)).collect();
-    let carries = |mix: usize, name: &str| {
-        devices.outputs[mix].as_ref().is_some_and(|output| same_cable(&output.name, name))
+    let carries = |output: usize, name: &str| {
+        devices.outputs[output].as_ref().is_some_and(|output| same_cable(&output.name, name))
     };
     let mics = || {
         let named = |id: &String| list.recording.iter().find(|d| d.id == *id).map(|d| &d.name);
@@ -232,7 +235,8 @@ fn look_at(
     let fits = |name: &str| match program {
         Program::Voicemod => !is_virtual(name),
         Program::Obs => carries(STREAM, name),
-        _ => carries(VOICE, name),
+        Program::Discord | Program::Roblox => carries(VOICE, name),
+        Program::Nvidia => carries(REPLAY, name),
     };
     // Windows doesn't tell whether OBS records what plays there or plays something itself.
     // Neither belongs together with the stream mix, which has all of it already.
@@ -255,32 +259,23 @@ fn look_at(
     App { program, uses }
 }
 
-/// Sounds the app has already and would get from the voice chat mix once more.
-fn echoes(app: &App, settings: &Settings) -> Vec<Echo> {
+/// A sound that the app would get twice.
+fn echo(app: &App, settings: &Settings) -> Option<Echo> {
     let now = match app.uses {
         Uses::Right { .. } | Uses::Both { .. } => true,
         Uses::Closed | Uses::Nothing => false,
-        // Then it doesn't get this mix.
-        Uses::Wrong { .. } => return Vec::new(),
+        // Then it doesn't get what b3r Mix sends it.
+        Uses::Wrong { .. } => return None,
     };
-    let on = |channel: usize, mix: usize| settings.live.mix[channel][mix].on && !settings.muted[channel];
-    let echo = |channel, output| Echo { program: app.program, channel, output, now };
-    let twice = |channel: &usize| on(*channel, VOICE);
-    match app.program {
+    let on = |channel: usize, output: usize| settings.volume(channel, output).is_some();
+    let (channel, output) = match app.program {
         // They hear what they play themselves: the voices of friends.
-        Program::Discord | Program::Roblox => home(app.program, &settings.devices)
-            .filter(twice)
-            .map(|channel| echo(channel, VOICE))
-            .into_iter()
-            .collect(),
-        // Replays have everything that plays in the headphones.
-        Program::Nvidia => {
-            let apps = (MIC + 1..settings.muted.len()).filter(twice).filter(|c| on(*c, HEADPHONES));
-            let voice = Some(MIC).filter(twice).filter(|mic| on(*mic, HEADPHONES));
-            voice.map(|mic| echo(mic, HEADPHONES)).into_iter().chain(apps.map(|c| echo(c, VOICE))).collect()
-        }
-        Program::Voicemod | Program::Obs => Vec::new(),
-    }
+        Program::Discord | Program::Roblox => (home(app.program, &settings.devices)?, VOICE),
+        // Replays have everything that plays in the headphones. That can be your own voice.
+        Program::Nvidia if on(MIC, REPLAY) => (MIC, HEADPHONES),
+        _ => return None,
+    };
+    on(channel, output).then_some(Echo { program: app.program, channel, output, now })
 }
 
 /// The channel that a program plays in.
@@ -301,6 +296,7 @@ mod tests {
     const HEADSET_MIC: &str = "Headset Microphone (Arctis 7 Chat)";
     const VOICE_CABLE: &str = "b3r Mix Voice (b3r Mix Voice)";
     const STREAM_CABLE: &str = "b3r Mix Stream (b3r Mix Stream)";
+    const REPLAY_CABLE: &str = "b3r Mix Replay (b3r Mix Replay)";
 
     fn info(name: &str, is_default: bool) -> DeviceInfo {
         DeviceInfo { id: format!("id of {name}"), name: name.into(), is_default }
@@ -311,7 +307,8 @@ mod tests {
         let device = |name: &str| DeviceRef { id: format!("id of {name}"), name: name.into() };
         choose_apps(&mut settings.devices);
         settings.devices.inputs[InputSlot::Backup as usize] = Input::Recording(device(HEADSET_MIC));
-        for (slot, name) in OutputSlot::ALL.into_iter().zip([HEADSET, STREAM_CABLE, VOICE_CABLE]) {
+        let names = [HEADSET, STREAM_CABLE, VOICE_CABLE, REPLAY_CABLE];
+        for (slot, name) in OutputSlot::ALL.into_iter().zip(names) {
             settings.apply(Action::SetOutput { slot, device: Some(device(name)) });
         }
         settings
@@ -325,9 +322,15 @@ mod tests {
                 info(HEADSET_MIC, true),
                 info(VOICE_CABLE, false),
                 info(STREAM_CABLE, false),
+                info(REPLAY_CABLE, false),
                 info("Microphone (Voicemod Virtual Audio Device (WDM))", false),
             ],
-            playback: vec![info(HEADSET, true), info(VOICE_CABLE, false), info(STREAM_CABLE, false)],
+            playback: vec![
+                info(HEADSET, true),
+                info(VOICE_CABLE, false),
+                info(STREAM_CABLE, false),
+                info(REPLAY_CABLE, false),
+            ],
             apps: apps
                 .iter()
                 .map(|(exe, mics, speakers)| AppInfo {
@@ -351,13 +354,17 @@ mod tests {
 
     #[test]
     fn everything_set_up_right_gives_no_warning() {
+        let mut settings = settings();
+        // Music for friends doesn't get to the cable for replays.
+        let on = Cell { on: true, vol: 25 };
+        settings.apply(Action::SetCell { channel: MUSIC, output: VOICE, cell: on });
         let guide = guide(
-            &settings(),
+            &settings,
             &[
                 ("VoicemodV3.exe", &[HEADSET_MIC], &[HEADSET]),
                 ("Discord.exe", &[VOICE_CABLE], &[HEADSET]),
                 ("obs64.exe", &[STREAM_CABLE], &[]),
-                ("nvcontainer.exe", &[VOICE_CABLE], &[HEADSET]),
+                ("nvcontainer.exe", &[REPLAY_CABLE], &[HEADSET]),
             ],
         );
         assert_eq!(guide.warnings(), []);
@@ -365,6 +372,7 @@ mod tests {
         assert_eq!(uses(&guide, Program::Roblox), &Uses::Closed);
         assert_eq!(guide.names.voice.as_deref(), Some(VOICE_CABLE));
         assert_eq!(guide.names.stream.as_deref(), Some(STREAM_CABLE));
+        assert_eq!(guide.names.replay.as_deref(), Some(REPLAY_CABLE));
         assert_eq!(guide.names.mic.as_deref(), Some(HEADSET_MIC));
     }
 
@@ -377,6 +385,7 @@ mod tests {
                 ("Discord.exe", &[HEADSET_MIC], &[HEADSET]),
                 ("RobloxPlayerBeta.exe", &[STREAM_CABLE], &[HEADSET]),
                 ("obs64.exe", &[], &[]),
+                ("nvcontainer.exe", &[VOICE_CABLE], &[HEADSET]),
             ],
         );
         let wrong = |device: &str| Uses::Wrong { device: device.into() };
@@ -384,7 +393,8 @@ mod tests {
         assert_eq!(uses(&found, Program::Discord), &wrong(HEADSET_MIC));
         assert_eq!(uses(&found, Program::Roblox), &wrong(STREAM_CABLE));
         assert_eq!(uses(&found, Program::Obs), &Uses::Nothing);
-        assert_eq!(found.warnings().len(), 3);
+        assert_eq!(uses(&found, Program::Nvidia), &wrong(VOICE_CABLE), "it can have music in it");
+        assert_eq!(found.warnings().len(), 4);
     }
 
     #[test]
@@ -397,25 +407,20 @@ mod tests {
     }
 
     #[test]
-    fn replays_with_an_echo_are_found() {
+    fn replays_with_your_voice_twice_are_found() {
         let mut settings = settings();
-        let on = Cell { on: true, vol: 50 };
-        settings.apply(Action::SetCell { channel: MIC, output: HEADPHONES, cell: on });
-        settings.apply(Action::SetCell { channel: GAME, output: VOICE, cell: on });
-        settings.apply(Action::SetCell { channel: MUSIC, output: VOICE, cell: on });
-        settings.apply(Action::ToggleMute { channel: MUSIC });
-        let echo = |channel, output, now| Echo { program: Program::Nvidia, channel, output, now };
+        let hear_myself = Cell { on: true, vol: 50 };
+        settings.apply(Action::SetCell { channel: MIC, output: HEADPHONES, cell: hear_myself });
+        let echo = |now| Echo { program: Program::Nvidia, channel: MIC, output: HEADPHONES, now };
 
-        let recording = guide(&settings, &[("nvcontainer.exe", &[VOICE_CABLE], &[HEADSET])]);
-        let nvidia = |guide: &Guide| -> Vec<Echo> {
-            guide.echoes.iter().filter(|e| e.program == Program::Nvidia).copied().collect()
-        };
-        assert_eq!(nvidia(&recording), [echo(MIC, HEADPHONES, true), echo(GAME, VOICE, true)]);
-        assert_eq!(recording.warnings()[0], Warning::Echo(echo(MIC, HEADPHONES, true)));
-
+        let recording = guide(&settings, &[("nvcontainer.exe", &[REPLAY_CABLE], &[HEADSET])]);
+        assert_eq!(recording.warnings(), [Warning::Echo(echo(true))]);
         let idle = guide(&settings, &[("nvcontainer.exe", &[], &[])]);
-        assert_eq!(nvidia(&idle), [echo(MIC, HEADPHONES, false), echo(GAME, VOICE, false)]);
-        assert_eq!(idle.warnings(), [], "only a possibility");
+        assert_eq!((idle.echoes.clone(), idle.warnings()), (vec![echo(false)], vec![]), "only a possibility");
+
+        settings.apply(Action::ToggleMute { channel: MIC });
+        let muted = guide(&settings, &[("nvcontainer.exe", &[REPLAY_CABLE], &[HEADSET])]);
+        assert_eq!(muted.warnings(), []);
     }
 
     #[test]
@@ -460,24 +465,28 @@ mod tests {
     fn nothing_is_wrong_before_the_cables_are_there() {
         let mut settings = settings();
         settings.apply(Action::SetOutput { slot: OutputSlot::Voice, device: None });
-        let guide = guide(&settings, &[("Discord.exe", &[HEADSET_MIC], &[HEADSET])]);
+        settings.apply(Action::SetOutput { slot: OutputSlot::Replay, device: None });
+        let apps: [(&str, &[&str], &[&str]); 2] =
+            [("Discord.exe", &[HEADSET_MIC], &[HEADSET]), ("nvcontainer.exe", &[VOICE_CABLE], &[HEADSET])];
+        let guide = guide(&settings, &apps);
         assert_eq!(uses(&guide, Program::Discord), &Uses::Nothing);
+        assert_eq!(uses(&guide, Program::Nvidia), &Uses::Nothing);
         assert_eq!((guide.names.voice.clone(), guide.warnings()), (None, vec![]));
     }
 
     #[test]
     fn every_warning_can_be_told_apart() {
         let app = |program| Warning::App(App { program, uses: Uses::Nothing });
-        let echo = |channel, output| Echo { program: Program::Nvidia, channel, output, now: true };
+        let echo = |program, channel, output| Warning::Echo(Echo { program, channel, output, now: true });
         let each = [
             app(Program::Discord),
             app(Program::Obs),
-            Warning::Echo(echo(MIC, HEADPHONES)),
-            Warning::Echo(echo(GAME, VOICE)),
+            echo(Program::Nvidia, MIC, HEADPHONES),
+            echo(Program::Roblox, GAME, VOICE),
         ];
         let keys: std::collections::BTreeSet<String> = each.iter().map(Warning::key).collect();
         assert_eq!(keys.len(), each.len());
-        assert!(keys.contains("echo nvidia 1 2") && keys.contains("app obs"), "{keys:?}");
+        assert!(keys.contains("echo roblox 1 2") && keys.contains("app obs"), "{keys:?}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! b3r Mix's own virtual cables, which carry the stream and voice chat mixes to other
-//! apps. How they are made is in the Windows part of [`crate::backend`].
+//! b3r Mix's own virtual cables, which carry its outputs to other apps. How they are made
+//! is in the Windows part of [`crate::backend`].
 
 use crate::backend::cables as backend;
 use crate::engine::{list_devices, DeviceInfo, DeviceList};
@@ -14,21 +14,24 @@ const VOICE_BEFORE: &str = "b3r Mix Discord";
 pub enum Cable {
     Stream,
     Voice,
+    /// Your voice by itself, for programs that record everything you hear on their own.
+    Replay,
 }
 
 impl Cable {
-    pub const ALL: [Cable; 2] = [Cable::Stream, Cable::Voice];
+    pub const ALL: [Cable; 3] = [Cable::Stream, Cable::Voice, Cable::Replay];
 
     /// What other apps show. Windows can add a number.
     pub fn name(self) -> &'static str {
         match self {
             Cable::Stream => "b3r Mix Stream",
             Cable::Voice => "b3r Mix Voice",
+            Cable::Replay => "b3r Mix Replay",
         }
     }
 
     /// Whether both parts of a device's name, "Microphone (Driver)", say what it is.
-    fn is_clear(self, device: &str) -> bool {
+    pub(crate) fn is_clear(self, device: &str) -> bool {
         device.matches(self.name()).count() == 2
     }
 }
@@ -42,15 +45,24 @@ pub struct Ends {
     pub recording: DeviceRef,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Cables {
     /// The driver they run on comes with Steam.
     pub steam: bool,
-    pub ready: bool,
-    /// Making them again would help: older versions gave them names that not every app
-    /// shows or that say too little, and could leave Windows with a default mic that
-    /// nobody can use.
-    pub outdated: bool,
+    pub state: State,
+}
+
+/// Making the cables again helps with all of these but the last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    Missing,
+    /// Only the one for replays is missing, as before version 0.4.
+    NoReplay,
+    /// Older versions gave them names that not every app shows or that say too little, and
+    /// could leave Windows with a default mic that nobody can use.
+    Outdated,
+    Ready,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,12 +126,22 @@ pub fn find(cable: Cable) -> Option<Ends> {
     backend::find(cable)
 }
 
-pub fn state() -> Cables {
-    let ends = Cable::ALL.map(|cable| Some((cable, find(cable)?.recording.name)));
-    let ready = ends.iter().all(Option::is_some);
-    let unclear = ends.iter().flatten().any(|(cable, name)| !cable.is_clear(name));
-    let outdated = ready && (unclear || list_devices().is_ok_and(|list| lost_mic(&list)));
-    Cables { steam: backend::driver_file().is_some(), ready, outdated }
+pub fn look() -> Cables {
+    let names = Cable::ALL.map(|cable| find(cable).map(|ends| ends.recording.name));
+    let mic_is_lost = || list_devices().is_ok_and(|list| lost_mic(&list));
+    Cables { steam: backend::driver_file().is_some(), state: state(names, mic_is_lost) }
+}
+
+/// `names` is what other apps show, in the order of [`Cable::ALL`].
+fn state([stream, voice, replay]: [Option<String>; 3], mic_is_lost: impl FnOnce() -> bool) -> State {
+    let (Some(stream), Some(voice)) = (stream, voice) else { return State::Missing };
+    let Some(replay) = replay else { return State::NoReplay };
+    let names = [(Cable::Stream, stream), (Cable::Voice, voice), (Cable::Replay, replay)];
+    if names.iter().all(|(cable, name)| cable.is_clear(name)) && !mic_is_lost() {
+        State::Ready
+    } else {
+        State::Outdated
+    }
 }
 
 /// Whether Windows uses a mic by default that nobody can use, although there is another.
@@ -129,10 +151,11 @@ fn lost_mic(list: &DeviceList) -> bool {
 }
 
 /// Whether this can't be what someone wants as their usual device: the silent one that
-/// comes with Steam's driver, the stream as a mic, or a cable as headphones. Using the
-/// voice cable as the usual mic is fine.
+/// comes with Steam's driver, the stream as a mic, or a cable as headphones. Using one
+/// with your voice as the usual mic is fine.
 pub fn is_poor_default(name: &str, playback: bool) -> bool {
-    if [Cable::Voice.name(), VOICE_BEFORE].iter().any(|voice| name.starts_with(voice)) {
+    let with_voice = [Cable::Voice.name(), VOICE_BEFORE, Cable::Replay.name()];
+    if with_voice.iter().any(|cable| name.starts_with(cable)) {
         return playback;
     }
     name.starts_with(Cable::Stream.name()) || name.to_lowercase().contains("steam streaming microphone")
@@ -196,10 +219,22 @@ mod tests {
     }
 
     #[test]
-    fn names_from_older_versions_are_not_clear() {
-        assert!(Cable::Stream.is_clear("b3r Mix Stream (3- b3r Mix Stream)"));
-        assert!(!Cable::Stream.is_clear("b3r Mix Stream (3- Steam Streaming Microphone)"));
-        assert!(!Cable::Voice.is_clear("b3r Mix Discord (b3r Mix Discord)"));
+    fn cables_from_older_versions_need_an_update() {
+        let look = |names: [&str; 3], mic_is_lost| {
+            state(names.map(|name| Some(name.to_string()).filter(|name| !name.is_empty())), || mic_is_lost)
+        };
+        const STREAM: &str = "b3r Mix Stream (3- b3r Mix Stream)";
+        const VOICE: &str = "b3r Mix Voice (b3r Mix Voice)";
+        const REPLAY: &str = "b3r Mix Replay (b3r Mix Replay)";
+        assert_eq!(look([STREAM, VOICE, REPLAY], false), State::Ready);
+        assert_eq!(look([STREAM, VOICE, REPLAY], true), State::Outdated);
+        assert_eq!(
+            look(["b3r Mix Stream (Steam Streaming Microphone)", VOICE, REPLAY], false),
+            State::Outdated
+        );
+        assert_eq!(look([STREAM, "b3r Mix Discord (b3r Mix Discord)", REPLAY], false), State::Outdated);
+        assert_eq!(look([STREAM, VOICE, ""], false), State::NoReplay);
+        assert_eq!(look([STREAM, "", ""], false), State::Missing);
     }
 
     #[test]
