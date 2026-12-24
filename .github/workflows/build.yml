@@ -48,11 +48,23 @@ jobs:
       - name: Test the finished app with real sound
         run: |
           cargo build --release -p b3rmix-engine --example probe
-          target/release/examples/probe.exe list
           New-Item -ItemType Directory -Force screenshots | Out-Null
-          npm run test:live
+          target/release/examples/probe.exe list | Tee-Object live.log
+          npm run test:live 2>&1 | Tee-Object live.log -Append
+          exit $LASTEXITCODE
         env:
           SCREENSHOTS: screenshots
+
+      # Puts the measurements, or what went wrong, on the page of this run.
+      - name: Show the results
+        if: always() && hashFiles('live.log') != ''
+        shell: bash
+        run: |
+          kind=${{ job.status == 'success' && 'notice' || 'error' }}
+          text=$(grep -E '^b3r Mix |^(not )?ok ' live.log)
+          [ $kind = error ] && text=$(tail -c 12000 live.log)
+          text=${text//'%'/'%25'}; text=${text//$'\r'/}; text=${text//$'\n'/'%0A'}
+          echo "::$kind title=Finished app with real sound::$text"
 
       - uses: actions/upload-artifact@v7
         if: always()
