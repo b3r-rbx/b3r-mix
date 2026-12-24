@@ -7,7 +7,7 @@
 //! at most half a percent, which can't be heard.
 //!
 //! Sound also arrives late now and then, when the PC is busy. Some spare sound covers
-//! that. It adds delay, so a voice keeps only as much as was needed lately.
+//! that, and more of it for a while whenever the wait was longer than usual.
 
 use crate::dsp::resample::{interpolate, TAPS};
 use crate::ring::Ring;
@@ -15,20 +15,18 @@ use crate::{Frame, SAMPLE_RATE};
 use std::sync::Arc;
 
 const MS: usize = SAMPLE_RATE as usize / 1000;
-/// Spare sound kept after each read, to cover threads waking up late. This much should be
-/// enough for nearly every PC.
-const SAFE_MARGIN: usize = 12 * MS;
-/// Going any lower would save too little time to be worth a gap in a voice.
-const LEAST_MARGIN: usize = 6 * MS;
+/// Spare sound kept after each read, to cover threads waking up late. Cables often ask for
+/// sound up to 10 ms early.
+const LEAST_MARGIN: usize = 12 * MS;
 const MAX_MARGIN: usize = 24 * MS;
 /// Kept on top of the longest wait so far.
 const SAFETY: usize = 2 * MS;
-/// How much less spare sound is kept with every quarter second, once it isn't needed.
+/// How much less spare sound is kept with every quarter second, once more isn't needed.
 const MARGIN_STEP: usize = MS / 4;
 /// Devices often deliver in fits and starts at first. That says nothing about later.
 const WARM_UP: usize = SAMPLE_RATE as usize;
-/// How many quarter seconds count for what this PC needs, which is five minutes at first.
-/// Doubles each time that the spare sound was too little.
+/// How many quarter seconds a long wait is remembered at least, which is five minutes at
+/// first. Doubles each time that the spare sound was too little.
 const FIRST_PATIENCE: usize = 4 * 300;
 const MOST_PATIENCE: usize = 8 * FIRST_PATIENCE;
 /// Windows devices usually deliver and ask for this much at a time.
@@ -57,7 +55,6 @@ pub struct Puller {
     /// How much faster than this one the clock of the other side runs.
     drift: f64,
     margin: usize,
-    least_margin: usize,
     /// The longest wait in this period, and in the one before.
     waits: [usize; 2],
     /// Quarter seconds since this period began, and how many of them it has.
@@ -81,27 +78,15 @@ pub struct Puller {
 }
 
 impl Puller {
-    /// For sound that can take a moment longer, so that nobody hears when the PC is busy.
-    pub fn steady(ring: Arc<Ring>) -> Self {
-        Self::new(ring, SAFE_MARGIN)
-    }
-
-    /// For voices. Keeps less spare sound, as soon as it's known that this PC is fast enough.
-    pub fn quick(ring: Arc<Ring>) -> Self {
-        Self::new(ring, LEAST_MARGIN)
-    }
-
-    fn new(ring: Arc<Ring>, least_margin: usize) -> Self {
+    pub fn new(ring: Arc<Ring>) -> Self {
         Self {
             ring,
             input: Vec::with_capacity(4096),
             offset: 0.0,
             speed: 1.0,
             drift: 0.0,
-            margin: SAFE_MARGIN,
-            least_margin,
-            // Keeps the safe margin for one period.
-            waits: [0, SAFE_MARGIN - SAFETY],
+            margin: LEAST_MARGIN,
+            waits: [0; 2],
             age: 0,
             patience: FIRST_PATIENCE,
             warm_up: 0,
@@ -233,7 +218,7 @@ impl Puller {
 
     /// The margin that would have covered every wait lately.
     fn enough(&self) -> usize {
-        (self.waits[0].max(self.waits[1]) + SAFETY).clamp(self.least_margin, MAX_MARGIN)
+        (self.waits[0].max(self.waits[1]) + SAFETY).clamp(LEAST_MARGIN, MAX_MARGIN)
     }
 
     /// Finds out how long the sound had to be waited for, from what was left at least in a
@@ -323,14 +308,11 @@ mod tests {
     use crate::BLOCK;
     use std::collections::VecDeque;
 
-    /// Milliseconds until a voice waits less, on a PC that is never late.
-    const KNOWN: usize = FIRST_PATIENCE * 250 + 20_000;
-
     /// Feeds a sine from a device whose clock is off by `drift`, delivering 10 ms
     /// at a time, and returns everything that was pulled in blocks.
     fn run(drift: f64, seconds: usize) -> (Vec<Frame>, usize) {
         let ring = Arc::new(Ring::default());
-        let mut puller = Puller::quick(ring.clone());
+        let mut puller = Puller::new(ring.clone());
         let mut out = Vec::new();
         let mut produced = 0usize;
         let step = 2.0 * std::f64::consts::PI * 1000.0 / SAMPLE_RATE as f64;
@@ -373,7 +355,7 @@ mod tests {
     #[test]
     fn gives_silence_without_clicks_when_the_sound_stops() {
         let ring = Arc::new(Ring::default());
-        let mut puller = Puller::quick(ring.clone());
+        let mut puller = Puller::new(ring.clone());
         ring.push(&[[0.5, 0.5]; 2400]);
         let mut out = vec![[0.0; 2]; 9600];
         for block in out.chunks_mut(BLOCK) {
@@ -387,12 +369,12 @@ mod tests {
     #[test]
     fn catches_up_after_a_long_stall() {
         let ring = Arc::new(Ring::default());
-        let mut puller = Puller::quick(ring.clone());
+        let mut puller = Puller::new(ring.clone());
         deliver(&mut puller, &ring, 0, 5_000, |_| 0);
         ring.push(&[[0.5; 2]; 20_000]);
         deliver(&mut puller, &ring, 5_000, 8_000, |_| 0);
         assert!(ring.len() < 23 * MS, "{} frames still waiting", ring.len());
-        assert_eq!(puller.margin, SAFE_MARGIN, "nothing had to be waited for");
+        assert_eq!(puller.margin, LEAST_MARGIN, "nothing had to be waited for");
     }
 
     /// Delivers 10 ms at a time, each of them as many ms late as `late` says, and returns
@@ -424,7 +406,7 @@ mod tests {
     /// Returns what could be heard, and how much waits in the device in the end.
     fn play(drift: f64, steps: usize, takes: impl Fn(usize) -> usize) -> (Vec<Frame>, usize) {
         let ring = Arc::new(Ring::default());
-        let mut puller = Puller::quick(ring.clone());
+        let mut puller = Puller::new(ring.clone());
         let pitch = 2.0 * std::f64::consts::PI * 1000.0 / SAMPLE_RATE as f64;
         let made = |step: usize| ((step * PACKET) as f64 * (1.0 + drift)) as usize / BLOCK * BLOCK;
         let sine = |n: usize| [(n as f64 * pitch).sin() as f32 * 0.5; 2];
@@ -445,10 +427,10 @@ mod tests {
     #[test]
     fn a_device_never_waits_and_neither_does_the_sound() {
         for drift in [0.0, 0.0001, -0.0001, 0.0005, -0.0005] {
-            let (heard, waiting) = play(drift, KNOWN / 10, |_| 1);
+            let (heard, waiting) = play(drift, 6000, |_| 1);
             let steady = &heard[SAMPLE_RATE as usize..];
             assert!(roughest(steady) < 0.07, "click at drift {drift}: {}", roughest(steady));
-            assert!(waiting < 19 * MS, "{waiting} frames wait in the device at drift {drift}");
+            assert!(waiting < 26 * MS, "{waiting} frames wait in the device at drift {drift}");
         }
     }
 
@@ -473,12 +455,12 @@ mod tests {
     #[test]
     fn a_rough_start_does_not_add_delay() {
         let ring = Arc::new(Ring::default());
-        let mut puller = Puller::quick(ring.clone());
+        let mut puller = Puller::new(ring.clone());
         let start = deliver(&mut puller, &ring, 0, 800, |ms| if ms % 20 == 0 { 27 } else { 7 });
         assert!(start > 20 * MS, "that is rough");
-        assert!(deliver(&mut puller, &ring, 800, KNOWN, |_| 0) < 20 * MS);
+        assert!(deliver(&mut puller, &ring, 800, 15_000, |_| 0) < 20 * MS);
         assert_eq!(puller.margin, LEAST_MARGIN);
-        assert!(ring.len() < 15 * MS, "{} frames wait", ring.len());
+        assert!(ring.len() < 21 * MS, "{} frames wait", ring.len());
     }
 
     #[test]
@@ -488,47 +470,47 @@ mod tests {
             late @ 0..10 => late as usize + 1,
             other => other as usize % 2,
         };
-        for puller in [Puller::quick, Puller::steady] {
-            let ring = Arc::new(Ring::default());
-            let mut puller = puller(ring.clone());
-            deliver(&mut puller, &ring, 0, 50, busy);
-            assert_eq!(deliver(&mut puller, &ring, 50, 2 * KNOWN, busy), 0);
-        }
+        let ring = Arc::new(Ring::default());
+        let mut puller = Puller::new(ring.clone());
+        deliver(&mut puller, &ring, 0, 50, busy);
+        assert_eq!(deliver(&mut puller, &ring, 50, 600_000, busy), 0);
     }
 
     #[test]
     fn learns_from_a_late_packet_and_forgets_it_in_the_end() {
         let ring = Arc::new(Ring::default());
-        let mut puller = Puller::quick(ring.clone());
+        let mut puller = Puller::new(ring.clone());
         let sometimes = |ms: usize| if ms % 20_000 == 10_000 { 15 } else { 0 };
         deliver(&mut puller, &ring, 0, 5_000, |_| 0);
         assert!(deliver(&mut puller, &ring, 5_000, 20_000, sometimes) > 0, "too late for the start");
-        let later = 2 * KNOWN;
-        assert_eq!(deliver(&mut puller, &ring, 20_000, later, sometimes), 0, "known by now");
-        assert_eq!(deliver(&mut puller, &ring, later, later + 4 * KNOWN, |_| 0), 0);
+        assert_eq!(deliver(&mut puller, &ring, 20_000, 600_000, sometimes), 0, "known by now");
+        assert!(puller.margin > LEAST_MARGIN);
+        assert_eq!(deliver(&mut puller, &ring, 600_000, 2_000_000, |_| 0), 0);
         assert_eq!(puller.margin, LEAST_MARGIN);
-        assert!(ring.len() < 15 * MS, "{} frames wait", ring.len());
+        assert!(ring.len() < 21 * MS, "{} frames wait", ring.len());
     }
 
     #[test]
-    fn a_voice_waits_less_once_the_pc_is_known() {
+    fn keeps_the_wait_short_from_the_start() {
         for (packet, pull) in [(480, BLOCK), (BLOCK, 480)] {
-            for (puller, most) in [(Puller::quick as fn(_) -> _, 15 * MS), (Puller::steady, 21 * MS)] {
-                let ring = Arc::new(Ring::default());
-                let mut puller = puller(ring.clone());
-                let mut out = vec![[0.0; 2]; pull];
-                for at in (0..KNOWN * MS).step_by(BLOCK) {
-                    if at % packet == 0 {
-                        ring.push(&vec![[0.5; 2]; packet]);
-                    }
-                    if at % pull == 0 {
-                        puller.pull(&mut out);
-                        assert!(at < 1000 * MS || out.iter().all(|f| f[0] > 0.4), "a gap");
-                        let waiting = ring.len();
-                        assert!(at < (KNOWN - 1000) * MS || waiting < most, "{waiting} frames wait");
+            let ring = Arc::new(Ring::default());
+            let mut puller = Puller::new(ring.clone());
+            let mut out = vec![[0.0; 2]; pull];
+            let (mut most, mut silent) = (0, 0);
+            for n in 0..48_000 / BLOCK {
+                if n * BLOCK % packet == 0 {
+                    ring.push(&vec![[0.5, 0.5]; packet]);
+                }
+                if n * BLOCK % pull == 0 {
+                    puller.pull(&mut out);
+                    if n > 20 {
+                        most = most.max(ring.len());
+                        silent += out.iter().filter(|f| f[0] < 0.4).count();
                     }
                 }
             }
+            assert!(most <= 20 * MS, "{most} frames wait after a read");
+            assert_eq!(silent, 0);
         }
     }
 }

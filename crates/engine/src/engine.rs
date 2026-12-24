@@ -8,7 +8,7 @@
 use crate::backend::{self, Run};
 use crate::listeners::{self, Statuses};
 use crate::mixer::{Mixer, SILENCE};
-use crate::model::{DeviceRef, Devices, Input, OutputSlot, Settings, CHANNELS, INPUTS, MIXES, STREAM};
+use crate::model::{DeviceRef, Devices, Input, OutputSlot, Settings, CHANNELS, INPUTS, MIXES};
 use crate::puller::Puller;
 use crate::ring::Ring;
 use crate::trial::{self, Trial};
@@ -226,11 +226,9 @@ impl Engine {
             let before = self.outputs[slot].take().map(Worker::stop);
             let ring = self.shared.outputs[slot].clone();
             let Some(device) = wanted.clone() else { continue };
-            // Viewers can wait a little longer than friends.
-            let puller = if slot == STREAM { Puller::steady } else { Puller::quick };
             self.outputs[slot] = Some(Worker::start(before, move |run| {
                 ring.clear();
-                backend::render(&device, &mut puller(ring.clone()), run)
+                backend::render(&device, &mut Puller::new(ring.clone()), run)
             }));
         }
         self.devices = settings.devices.clone();
@@ -350,7 +348,7 @@ struct Source {
 
 impl Source {
     fn new(device: Arc<Ring>) -> Self {
-        Self { device: Puller::quick(device), rings: Rings::default(), apps: Vec::new() }
+        Self { device: Puller::new(device), rings: Rings::default(), apps: Vec::new() }
     }
 
     fn follow(&mut self, latest: &Mutex<Rings>) {
@@ -362,7 +360,7 @@ impl Source {
         self.apps.retain(|(ring, _)| self.rings.iter().any(|r| Arc::ptr_eq(r, ring)));
         for ring in self.rings.iter() {
             if !self.apps.iter().any(|(r, _)| Arc::ptr_eq(r, ring)) {
-                self.apps.push((ring.clone(), Puller::steady(ring.clone())));
+                self.apps.push((ring.clone(), Puller::new(ring.clone())));
             }
         }
     }
