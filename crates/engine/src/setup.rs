@@ -52,7 +52,7 @@ pub fn loops(devices: &Devices) -> [bool; MIXES] {
 /// front of it, as in "Line 2 (Virtual Audio Cable)".
 fn same_cable(playback: &str, recording: &str) -> bool {
     let cable = |name: &str| {
-        let name = name.to_lowercase().replace("16 ch", "");
+        let name = name.to_lowercase().replace("16ch", "").replace("16 ch", "");
         let (front, driver) = name.split_once('(')?;
         let number: String = front.chars().filter(char::is_ascii_digit).collect();
         Some((number, driver.to_string()))
@@ -118,7 +118,7 @@ mod tests {
         let output = "CABLE Output (VB-Audio Virtual Cable)";
         assert!(same_cable("CABLE Input (VB-Audio Virtual Cable)", output));
         assert!(same_cable("Speakers (VB-Audio Virtual Cable)", output));
-        assert!(same_cable("CABLE In 16 Ch (VB-Audio Virtual Cable)", output));
+        assert!(same_cable("CABLE In 16ch (VB-Audio Virtual Cable)", output));
         assert!(same_cable("Line 1 (Virtual Audio Cable)", "Line 1 (Virtual Audio Cable)"));
         assert!(!same_cable("Line 1 (Virtual Audio Cable)", "Line 2 (Virtual Audio Cable)"));
         assert!(!same_cable("CABLE-A Input (VB-Audio Cable A)", "CABLE-B Output (VB-Audio Cable B)"));
