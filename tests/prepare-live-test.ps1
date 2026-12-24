@@ -1,4 +1,5 @@
-# Gives a build machine without a sound card a virtual cable to play on.
+# Gets a build machine ready to test the finished app with real sound. Only for a
+# machine that is thrown away afterwards.
 $ErrorActionPreference = 'Stop'
 $folder = Join-Path $env:RUNNER_TEMP 'vb-cable'
 $zip = "$folder.zip"
@@ -28,3 +29,16 @@ for ($i = 0; $i -lt 20; $i++) {
 }
 if (-not $found) { throw 'No sound device appeared.' }
 $found | ForEach-Object { Write-Output $_.FriendlyName }
+
+# Desktop apps may use the microphone, which is off on a server.
+$consent = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+foreach ($key in $consent, "$consent\NonPackaged", $consent.Replace('HKLM:', 'HKCU:'), "$($consent.Replace('HKLM:', 'HKCU:'))\NonPackaged") {
+    New-Item $key -Force -ErrorAction SilentlyContinue | Out-Null
+    Set-ItemProperty $key Value Allow -ErrorAction SilentlyContinue
+}
+
+# Lets the test click in the app's window. WebView2 ignores the environment variable
+# for this when it runs as an administrator, as it does here.
+$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item $key -Force | Out-Null
+Set-ItemProperty $key 'b3r-mix.exe' '--remote-debugging-port=9333'

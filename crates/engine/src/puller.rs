@@ -13,10 +13,12 @@ use std::sync::Arc;
 
 const MS: usize = SAMPLE_RATE as usize / 1000;
 /// Spare sound kept after each read, to cover threads waking up late.
-const START_MARGIN: usize = 5 * MS;
-const MAX_MARGIN: usize = 30 * MS;
+const START_MARGIN: usize = 3 * MS;
+const MAX_MARGIN: usize = 24 * MS;
 /// Added each time the spare sound turned out to be too little.
 const MARGIN_STEP: usize = 3 * MS;
+/// Windows devices usually deliver and ask for this much at a time.
+const PACKET: usize = 10 * MS;
 /// More than this over the margin is dropped at once instead of worked off.
 const TOO_MUCH: usize = 60 * MS;
 /// Sound that returns this soon after running out means the margin was too small.
@@ -40,6 +42,8 @@ pub struct Puller {
     silent_for: usize,
     window_left: usize,
     window_min: usize,
+    /// Frames to leave out, as soon as the sound has faded down for it.
+    skip: usize,
 }
 
 impl Puller {
@@ -56,6 +60,7 @@ impl Puller {
             silent_for: usize::MAX / 2,
             window_left: WINDOW,
             window_min: usize::MAX,
+            skip: 0,
         }
     }
 
@@ -79,7 +84,8 @@ impl Puller {
                 return;
             }
             let frame = interpolate(&self.input[at..], self.offset);
-            self.fade = (self.fade + FADE).min(1.0);
+            let step = if self.skip > 0 { -FADE } else { FADE };
+            self.fade = (self.fade + step).clamp(0.0, 1.0);
             self.last = frame.map(|s| s * self.fade);
             out[i] = self.last;
             self.offset += self.speed;
@@ -88,13 +94,18 @@ impl Puller {
             at += whole;
         }
         self.input.drain(..at);
+        if self.skip > 0 && self.fade == 0.0 {
+            self.ring.discard(self.skip);
+            self.skip = 0;
+            self.restart_window();
+        }
         self.steer(out.len());
     }
 
     fn try_start(&mut self, wanted: usize) -> bool {
         let waiting = self.ring.len();
-        // Twice the read size, because the other side may deliver in bigger steps.
-        let enough = wanted * 2 + self.margin + TAPS;
+        // Reading and refilling happen in steps, and the bigger step has to fit.
+        let enough = wanted.max(PACKET) + self.margin + TAPS;
         if waiting < enough {
             return false;
         }
@@ -116,6 +127,7 @@ impl Puller {
         self.silent_for = 0;
         self.input.clear();
         self.fade = 0.0;
+        self.skip = 0;
     }
 
     /// Ends on a short slope, because stopping dead would click.
@@ -135,8 +147,7 @@ impl Puller {
         let spare = self.window_min;
         self.restart_window();
         if spare > self.margin + TOO_MUCH {
-            self.ring.discard(spare - self.margin);
-            self.fade = 0.0;
+            self.skip = spare - self.margin;
             self.speed = 1.0;
             return;
         }
@@ -215,6 +226,7 @@ mod tests {
         for block in out.chunks_mut(BLOCK) {
             puller.pull(block);
         }
+        assert!(out.iter().any(|f| f[0] > 0.49));
         assert!(roughest(&out) < 0.02);
         assert_eq!(out[9599], [0.0, 0.0]);
     }
@@ -232,5 +244,29 @@ mod tests {
             puller.pull(&mut out);
         }
         assert!(ring.len() < 20 * MS, "{} frames still waiting", ring.len());
+    }
+
+    #[test]
+    fn keeps_the_wait_short_from_the_start() {
+        for (packet, pull) in [(480, 240), (240, 480)] {
+            let ring = Arc::new(Ring::default());
+            let mut puller = Puller::new(ring.clone());
+            let mut out = vec![[0.0; 2]; pull];
+            let (mut most, mut silent) = (0, 0);
+            for n in 0..48_000 / 240 {
+                if n * 240 % packet == 0 {
+                    ring.push(&vec![[0.5, 0.5]; packet]);
+                }
+                if n * 240 % pull == 0 {
+                    puller.pull(&mut out);
+                    if n > 10 {
+                        most = most.max(ring.len());
+                        silent += out.iter().filter(|f| f[0] < 0.4).count();
+                    }
+                }
+            }
+            assert!(most <= 9 * MS, "{most} frames wait after a read");
+            assert_eq!(silent, 0);
+        }
     }
 }

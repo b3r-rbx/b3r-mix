@@ -22,6 +22,9 @@ const MS: i64 = 10_000;
 /// here adds no delay.
 const CAPTURE_BUFFER: i64 = 100 * MS;
 const RENDER_BUFFER: i64 = 20 * MS;
+/// Sound kept ready for the device on top of what it takes at once. Everything
+/// beyond this would only be delay.
+const RENDER_SPARE: usize = SAMPLE_RATE as usize * 5 / 1000;
 /// How often a waiting thread looks up to see whether it should stop.
 const WAIT_MS: u32 = 100;
 const APP_CHECK: Duration = Duration::from_secs(2);
@@ -140,10 +143,14 @@ pub fn render(device: &DeviceRef, puller: &mut Puller, run: &Run) -> Result<(), 
         let _ = session.set_ducking_preference(true);
     }
 
+    let (period, _) = client.get_device_period()?;
+    let period = (period * SAMPLE_RATE as i64 / (1000 * MS)) as usize;
+    let ready = (period + RENDER_SPARE).min(client.get_buffer_size()? as usize);
+
     let mut frames: Vec<Frame> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
     let mut fill = |silent: bool| -> Result<(), Failure> {
-        let space = client.get_available_space_in_frames()? as usize;
+        let space = ready.saturating_sub(client.get_current_padding()? as usize);
         if space == 0 {
             return Ok(());
         }

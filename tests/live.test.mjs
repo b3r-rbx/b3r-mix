@@ -1,7 +1,9 @@
 // Runs the finished app on a real Windows PC with real sound.
 //
-// Needs VB-CABLE, the app and the `probe` example. It plays tones as if they were a
-// game, and listens to what b3r Mix sends out. Uses its own settings folder.
+// Needs the app, the `probe` example, and a build machine that was set up with
+// prepare-live-test.ps1. It plays tones as if they were a
+// game, and listens to what b3r Mix sends out. Don't run it on your own PC, because
+// it deletes the saved settings.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises';
@@ -12,6 +14,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 
 const run = promisify(execFile);
+// Where prepare-live-test.ps1 makes the app's window listen.
 const PORT = 9333;
 const target = join(process.cwd(), 'target/release');
 const APP = join(target, 'b3r-mix.exe');
@@ -37,7 +40,7 @@ const choose = async (label, text) => {
 const shoot = async (name) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 
 async function open() {
-  app = spawn(APP, { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` }, stdio: 'inherit' });
+  app = spawn(APP, { stdio: 'inherit' });
   for (let tries = 0; ; tries++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
@@ -76,8 +79,8 @@ after(async () => {
 test('hears a recording device', async () => {
   await button('Sound setup').click();
   await choose(/^Game/, 'CABLE Output');
-  await page.locator('.choice', { hasText: 'Game' }).getByText('Connected', { exact: true }).waitFor();
-  await sleep(1500);
+  await sleep(3000);
+  assert.match(await page.locator('.choice', { hasText: 'The game' }).textContent(), /Connected/);
   const { inputs } = await page.evaluate(() => window.__TAURI__.core.invoke('meters'));
   about(inputs[2], 0.2);
 });
@@ -85,8 +88,8 @@ test('hears a recording device', async () => {
 test('hears one app and sends it to the stream, without gaps', async () => {
   await choose(/^Game/, 'Fake-game');
   await choose(/^Stream mix/, cable);
-  await page.locator('.choice', { hasText: 'Stream mix' }).getByText('Connected', { exact: true }).waitFor();
-  await sleep(2000);
+  await sleep(3000);
+  assert.match(await page.locator('.choice', { hasText: 'Stream mix' }).textContent(), /Connected/);
   await shoot('live-setup');
   await button('Done').click();
   await shoot('live-mixer');
