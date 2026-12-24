@@ -21,7 +21,7 @@ const MS: i64 = 10_000;
 /// Room for a late thread. Sound is read as soon as it arrives, so a bigger buffer
 /// here adds no delay.
 const CAPTURE_BUFFER: i64 = 100 * MS;
-const RENDER_BUFFER: i64 = 20 * MS;
+const RENDER_BUFFER: i64 = 30 * MS;
 /// Sound kept ready for the device on top of what it takes at once. Everything
 /// beyond this would only be delay.
 const RENDER_SPARE: usize = SAMPLE_RATE as usize * 5 / 1000;
@@ -145,12 +145,18 @@ pub fn render(device: &DeviceRef, puller: &mut Puller, run: &Run) -> Result<(), 
 
     let (period, _) = client.get_device_period()?;
     let period = (period * SAMPLE_RATE as i64 / (1000 * MS)) as usize;
-    let ready = (period + RENDER_SPARE).min(client.get_buffer_size()? as usize);
+    let size = client.get_buffer_size()? as usize;
+    let mut ready = (period + RENDER_SPARE).min(size);
 
     let mut frames: Vec<Frame> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
     let mut fill = |silent: bool| -> Result<(), Failure> {
-        let space = ready.saturating_sub(client.get_current_padding()? as usize);
+        let left = client.get_current_padding()? as usize;
+        if left == 0 && !silent {
+            // It ran dry before this thread woke up, so keep more ready from now on.
+            ready = (ready + RENDER_SPARE / 2).min(size);
+        }
+        let space = ready.saturating_sub(left);
         if space == 0 {
             return Ok(());
         }
