@@ -16,7 +16,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -25,8 +25,11 @@ jobs:
       - name: Install tools
         run: npm ci
 
-      - name: Run the tests
+      - name: Test the mixing
         run: cargo test --workspace --release
+
+      - name: Test the screen
+        run: npm run test:ui
 
       - name: Build the installer
         run: npx tauri build
@@ -36,3 +39,24 @@ jobs:
           name: b3r-mix-installer
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+      - name: Install a virtual cable
+        run: |
+          choco install vb-cable --yes --no-progress
+          Start-Service AudioEndpointBuilder, Audiosrc
+
+      - name: Test the finished app with real sound
+        run: |
+          cargo build --release -p b3rmix-engine --example probe
+          target/release/examples/probe.exe list
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          npm run test:live
+        env:
+          SCREENSHOTS: screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
+          if-no-files-found: ignore

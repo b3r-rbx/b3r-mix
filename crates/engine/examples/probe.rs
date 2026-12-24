@@ -2,11 +2,14 @@
 //!
 //!     probe list
 //!     probe tone <playback device> <hz> <volume 0-1> <seconds>
+//!     probe beep <playback device> <seconds>
 //!     probe listen <recording|playback|app> <device or exe> <seconds> <hz>...
+//!     probe delay <recording|playback|app> <first> <recording|playback|app> <second> <seconds>
 //!     probe run <settings.json> <seconds>
 //!
 //! `listen` prints how strong each tone is, and in how many 20 ms pieces the first
-//! one broke up.
+//! one broke up. `delay` hears the beeps in two places and prints how many
+//! milliseconds later they reach the second one.
 
 use b3rmix_engine::backend::{self, Failure, Run};
 use b3rmix_engine::engine::{self, Engine};
@@ -28,21 +31,33 @@ fn main() -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&list).unwrap());
             Ok(())
         }
-        ["tone", name, hz, volume, seconds] => tone(name, number(hz)?, number(volume)?, number(seconds)?),
+        ["tone", name, hz, volume, seconds] => {
+            let (hz, volume) = (number(hz)?, number(volume)?);
+            play(name, number(seconds)?, move |time| (time * hz * TAU).sin() * volume)
+        }
+        ["beep", name, seconds] => play(name, number(seconds)?, |time| {
+            if time % 0.5 < 0.05 { (time * 1000.0 * TAU).sin() * 0.5 } else { 0.0 }
+        }),
         ["listen", kind, name, seconds, ref tones @ ..] => {
-            let device = DeviceRef { id: String::new(), name: name.into() };
-            let input = match kind {
-                "recording" => Input::Recording(device),
-                "playback" => Input::Playback(device),
-                "app" => Input::App { exe: name.into() },
-                _ => return Err(format!("can't listen to a {kind}")),
-            };
             let tones = tones.iter().map(|t| number(t)).collect::<Result<Vec<_>, _>>()?;
-            listen(input, number(seconds)?, &tones)
+            listen(&source(kind, name)?, number(seconds)?, &tones)
+        }
+        ["delay", kind_a, a, kind_b, b, seconds] => {
+            delay(&source(kind_a, a)?, &source(kind_b, b)?, number(seconds)?)
         }
         ["run", file, seconds] => run(file, number(seconds)?),
-        _ => Err("use: probe list | tone | listen | run".into()),
+        _ => Err("use: probe list | tone | beep | listen | delay | run".into()),
     }
+}
+
+fn source(kind: &str, name: &str) -> Result<Input, String> {
+    let device = DeviceRef { id: String::new(), name: name.into() };
+    Ok(match kind {
+        "recording" => Input::Recording(device),
+        "playback" => Input::Playback(device),
+        "app" => Input::App { exe: name.into() },
+        _ => return Err(format!("can't listen to a {kind}")),
+    })
 }
 
 fn number(text: &str) -> Result<f64, String> {
@@ -56,7 +71,7 @@ fn explain(failure: Failure) -> String {
     }
 }
 
-fn tone(name: &str, hz: f64, volume: f64, seconds: f64) -> Result<(), String> {
+fn play(name: &str, seconds: f64, wave: impl Fn(f64) -> f64 + Send + 'static) -> Result<(), String> {
     let ring = Arc::new(Ring::default());
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -67,7 +82,7 @@ fn tone(name: &str, hz: f64, volume: f64, seconds: f64) -> Result<(), String> {
             while start.elapsed().as_secs_f64() < seconds {
                 let due = (start.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as u64 + 480;
                 let frames: Vec<Frame> = (made..due)
-                    .map(|n| [((n as f64 * hz / SAMPLE_RATE as f64 * TAU).sin() * volume) as f32; 2])
+                    .map(|n| [wave(n as f64 / SAMPLE_RATE as f64) as f32; 2])
                     .collect();
                 ring.push(&frames);
                 made = due;
@@ -81,23 +96,69 @@ fn tone(name: &str, hz: f64, volume: f64, seconds: f64) -> Result<(), String> {
     backend::render(&device, &mut Puller::new(ring), &Run { stop: &stop, started: &|| {} }).map_err(explain)
 }
 
-fn listen(input: Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
+/// Records for a while. Also gives the time of the first frame, in seconds after
+/// `start`, worked out from the packets that arrived with the least delay.
+fn record(input: &Input, start: Instant, seconds: f64) -> Result<(Vec<Frame>, f64), String> {
     let ring = Ring::default();
     let stop = AtomicBool::new(false);
     let mut frames = Vec::new();
+    let mut began = f64::MAX;
     std::thread::scope(|scope| {
         let stream = scope.spawn(|| {
             backend::prepare_audio_thread();
-            backend::capture(&input, &ring, &Run { stop: &stop, started: &|| {} }).map_err(explain)
+            backend::capture(input, &ring, &Run { stop: &stop, started: &|| {} }).map_err(explain)
         });
-        let start = Instant::now();
         while start.elapsed().as_secs_f64() < seconds && !stream.is_finished() {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(1));
+            let before = frames.len();
             ring.pop_into(&mut frames, usize::MAX);
+            if frames.len() > before {
+                let length = frames.len() as f64 / SAMPLE_RATE as f64;
+                began = began.min(start.elapsed().as_secs_f64() - length);
+            }
         }
         stop.store(true, Ordering::Relaxed);
         stream.join().expect("the stream thread ends")
     })?;
+    Ok((frames, began))
+}
+
+fn delay(first: &Input, second: &Input, seconds: f64) -> Result<(), String> {
+    let start = Instant::now();
+    let beeps = |input| -> Result<Vec<f64>, String> {
+        let (frames, began) = record(input, start, seconds)?;
+        let mut found = Vec::new();
+        let mut quiet = 0;
+        for (n, frame) in frames.iter().enumerate() {
+            if frame[0].abs() < 0.02 {
+                quiet += 1;
+            } else {
+                if quiet > SAMPLE_RATE / 5 {
+                    found.push(began + n as f64 / SAMPLE_RATE as f64);
+                }
+                quiet = 0;
+            }
+        }
+        Ok(found)
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| beeps(first));
+        let b = beeps(second);
+        (a.join().expect("the first recording ends"), b)
+    });
+    let (a, b) = (a?, b?);
+    let mut delays: Vec<f64> = a
+        .iter()
+        .filter_map(|a| b.iter().map(|b| b - a).find(|d| (-0.02..0.4).contains(d)))
+        .collect();
+    delays.sort_by(f64::total_cmp);
+    let middle = delays.get(delays.len() / 2).ok_or("heard no beeps")?;
+    println!("{}", serde_json::json!({ "ms": round(middle * 1000.0), "beeps": delays.len() }));
+    Ok(())
+}
+
+fn listen(input: &Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
+    let (frames, _) = record(input, Instant::now(), seconds)?;
 
     // Leave out the start, where fades are still settling.
     let frames = &frames[frames.len().min(SAMPLE_RATE as usize / 2)..];

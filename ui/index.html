@@ -1,1 +1,93 @@
-<html></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>b3r Mix</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="app">
+
+<header class="top">
+  <div class="brand">
+    <img src="icon.svg" alt="" width="40" height="40">
+    <h1>b3r Mix</h1>
+  </div>
+  <div class="unsaved" id="unsaved" hidden>
+    <button class="undo" id="undo">Undo changes</button>
+    <button class="save" id="save"></button>
+  </div>
+  <div class="segments presets" id="presets" role="group" aria-label="Presets"></div>
+</header>
+
+<div class="alert" id="mic-lost" role="alert" hidden>
+  <span id="mic-lost-text"></span>
+  <button id="use-backup">Use backup mic</button>
+</div>
+
+<section class="mixer" id="mixer" aria-label="Mixer">
+  <div class="row heads" id="heads">
+    <p class="corner">Each block sends one sound to one place. Click to turn it on or off.</p>
+  </div>
+</section>
+
+<section class="panels" aria-label="Settings">
+  <div class="panel spread">
+    <div class="panel-head">
+      <h2>Your mic</h2>
+      <div class="segments small" id="sources" role="group" aria-label="Mic source"></div>
+    </div>
+    <div class="line">
+      <div><div class="strong">Hear myself</div><div class="note">Check your changed voice in your headphones</div></div>
+      <button class="switch" id="hear" aria-label="Hear myself"><span><span></span></span></button>
+    </div>
+    <div class="cleanup">
+      <div><div class="strong">Mic cleanup</div><div class="note" id="clean-note"></div></div>
+      <div class="cleaners" id="cleaners"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="line tall">
+      <h2>Lower music when I talk</h2>
+      <button class="switch" id="duck" aria-label="Lower music when I talk"><span><span></span></span></button>
+    </div>
+    <svg class="duck-picture" aria-hidden="true" viewBox="0 0 360 84" preserveAspectRatio="none"><path id="duck-path" fill="#ffd166"/><path d="M120 84V66l8-10 9 12 9-20 9 14 10-22 9 18 9-12 9 16 10-20 9 14 9-10 9 16 9-14 2 12v24z" fill="#ff9a5c"/></svg>
+    <div class="note"><strong class="music">Music</strong> drops while your <strong class="voice">voice</strong> is on</div>
+    <div class="duck-to">
+      <div class="line baseline"><span class="strong">Lower music to</span><span class="number" id="duck-number"></span></div>
+      <div class="slider music" id="duck-slider"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="line tall"><h2>Hotkeys</h2></div>
+    <div class="hotkeys" id="hotkeys"></div>
+    <p class="note" id="hotkey-note" role="status"></p>
+  </div>
+</section>
+
+<footer class="devices-bar" id="devices-bar">
+  <span id="devices-text" role="status"></span>
+  <button id="open-setup">Sound setup</button>
+</footer>
+</main>
+
+<div class="tuner" id="tuner" popover>
+  <h3 id="tuner-title"></h3>
+  <p class="note" id="tuner-note"></p>
+  <div id="tuner-sliders"></div>
+</div>
+
+<dialog id="setup" aria-labelledby="setup-title">
+  <div class="setup-head">
+    <h2 id="setup-title">Sound setup</h2>
+    <button id="close-setup">Done</button>
+  </div>
+  <div id="setup-body"></div>
+</dialog>
+</body>
+</html>

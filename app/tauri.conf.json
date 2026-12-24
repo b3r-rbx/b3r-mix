@@ -11,10 +11,11 @@
       {
         "title": "b3r Mix",
         "width": 1360,
-        "height": 940,
+        "height": 990,
         "minWidth": 420,
         "minHeight": 480,
         "center": true,
+        "preventOverflow": true,
         "backgroundColor": "#10262b"
       }
     ],
