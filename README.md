@@ -14,9 +14,8 @@ your stream and one for Discord.
 
 ## Install
 
-Download `b3r Mix_…_x64-setup.exe` from the latest successful
-[build](../../actions/workflows/build.yml) and run it. Windows may warn about an
-unknown publisher, because the installer isn't signed.
+Download the `setup.exe` from the [latest release](../../releases/latest) and run it.
+Windows may warn about an unknown publisher, because the installer isn't signed.
 
 ## Set up the sound
 
@@ -50,9 +49,12 @@ Settings are kept in `%APPDATA%\com.b3r.mix\settings.json`.
 
 ## Build it yourself
 
-Every push to GitHub builds the installer and runs all tests. To do the same on a
-Windows PC, install [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and the
-Visual Studio Build Tools with "Desktop development with C++". Then:
+Every push to GitHub builds the installer and runs all tests. Pushing a tag such as
+`v0.1.0` also publishes it as a release.
+
+To build on your own Windows PC, install [Rust](https://rustup.rs),
+[Node.js](https://nodejs.org) and the Visual Studio Build Tools with "Desktop
+development with C++". Then:
 
 ```
 npm install

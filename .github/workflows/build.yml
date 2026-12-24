@@ -60,3 +60,20 @@ jobs:
           name: screenshots
           path: screenshots
           if-no-files-found: ignore
+
+  # A tag such as v0.1.0 also puts the installer on the Releases page.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish the installer
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name b3r-mix-installer
+          gh release create "$GITHUB_REF_NAME" ./*.exe --verify-tag --title "b3r Mix ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
