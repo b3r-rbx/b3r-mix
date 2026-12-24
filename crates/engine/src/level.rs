@@ -16,7 +16,7 @@ pub const QUIETEST: f32 = 0.0003;
 pub const STEP: Duration = Duration::from_millis(10);
 /// How far it moves each time. In small steps, a moment of doubt about when Windows
 /// made one of them can't be heard.
-const STEP_DB: f32 = 2.0;
+const STEP_DB: f32 = 1.5;
 /// No app plays this far over full scale.
 const TOO_LOUD: f32 = 1.5;
 const KEEP: Duration = Duration::from_millis(500);
@@ -49,9 +49,11 @@ impl Track {
         points.push_back((at, level));
     }
 
-    /// Brings `frames` back to full volume. The last of them was played at `end`.
-    pub fn undo(&self, frames: &mut [Frame], end: Instant) {
-        self.raise(frames, end);
+    /// Brings `frames` back to full volume. Windows gave all of them the volume it had
+    /// at `mixed`.
+    pub fn undo(&self, frames: &mut [Frame], mixed: Instant) {
+        let gain = 1.0 / at(&self.lock(), mixed);
+        frames.iter_mut().flatten().for_each(|s| *s *= gain);
         // Only happens when an app suddenly plays at another volume, until b3r Mix has
         // set it right.
         let peak = crate::peak(frames);
@@ -59,14 +61,28 @@ impl Track {
             frames.iter_mut().flatten().for_each(|s| *s /= peak);
         }
     }
+}
 
-    /// Windows hands over 10 ms at a time and only changes the volume in between, so
-    /// one volume fits all of `frames`.
-    fn raise(&self, frames: &mut [Frame], end: Instant) {
-        let points = self.lock();
-        let half = Duration::from_secs_f64(frames.len() as f64 / SAMPLE_RATE as f64 / 2.0);
-        let gain = 1.0 / at(&points, end.checked_sub(half).unwrap_or(end));
-        frames.iter_mut().flatten().for_each(|s| *s *= gain);
+/// Works out when Windows mixed each packet of sound. It does so at a steady pace, but
+/// on a busy PC some packets arrive late.
+#[derive(Default)]
+pub struct PacketClock(Option<Instant>);
+
+impl PacketClock {
+    /// Packets that are this late don't belong to the same stretch of sound.
+    const LOST: Duration = Duration::from_millis(40);
+    /// Follows the clock of the device, which is never quite as fast as this one.
+    const FOLLOW: f64 = 0.002;
+
+    /// When this packet would have arrived without any delay on the way.
+    pub fn arrived(&mut self, now: Instant, frames: usize) -> Instant {
+        let length = Duration::from_secs_f64(frames as f64 / SAMPLE_RATE as f64);
+        let time = match self.0.map(|last| last + length) {
+            Some(due) if due <= now && now - due < Self::LOST => due + (now - due).mul_f64(Self::FOLLOW),
+            _ => now,
+        };
+        self.0 = Some(time);
+        time
     }
 }
 
@@ -96,7 +112,7 @@ mod tests {
             level = next;
             steps += 1;
         }
-        assert!(STEP * steps < Duration::from_millis(500), "took {steps} steps");
+        assert!(STEP * steps < Duration::from_millis(600), "took {steps} steps");
         assert_eq!(toward(0.5, 0.49), 0.49);
     }
 
@@ -114,7 +130,7 @@ mod tests {
         let mut heard = Vec::new();
         for (step, level) in levels.iter().enumerate().skip(1) {
             let now = begin + STEP * step as u32;
-            // What was played since the last step.
+            // What was mixed just before this step.
             let mut frames = [[levels[step - 1] * 0.5; 2]; 480];
             track.undo(&mut frames, now - late);
             heard.extend(frames.map(|f| f[0]));
@@ -135,6 +151,33 @@ mod tests {
         let heard = undone(Duration::from_millis(8));
         let off = heard.iter().map(|s| gain_to_db(s / 0.5).abs()).fold(0.0, f32::max);
         assert!(off < 2.1, "{off} dB off at the most");
+    }
+
+    #[test]
+    fn late_packets_keep_their_time() {
+        let start = Instant::now();
+        let packet = Duration::from_millis(10);
+        let mut clock = PacketClock::default();
+        for n in 0..300u32 {
+            let due = start + packet * n;
+            // Every tenth packet is held up, and the next ones come right behind it.
+            let late = Duration::from_millis([25, 15, 5, 0, 0, 0, 0, 0, 0, 0][n as usize % 10]);
+            let off = clock.arrived(due + late, 480).saturating_duration_since(due);
+            assert!(n < 10 || off < Duration::from_millis(1), "packet {n} is {off:?} off");
+        }
+        // The app paused, so everything starts over.
+        let later = start + Duration::from_secs(9);
+        assert_eq!(clock.arrived(later, 480), later);
+    }
+
+    #[test]
+    fn a_slower_device_clock_is_followed() {
+        let start = Instant::now();
+        let mut clock = PacketClock::default();
+        for n in 0..60_000u32 {
+            let now = start + Duration::from_micros(10_002) * n;
+            assert!(now - clock.arrived(now, 480) < Duration::from_millis(2));
+        }
     }
 
     #[test]

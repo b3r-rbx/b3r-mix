@@ -157,11 +157,11 @@ impl Channel {
             let ring = Arc::new(Ring::default());
             let (to, track, from) = (ring.clone(), self.track.clone(), Instant::now() + SETTLE);
             let worker = Worker::start(None, move |run| {
-                backend::listen(pid, run, |frames, played| {
-                    if played < from {
+                backend::listen(pid, run, |frames, mixed| {
+                    if mixed < from {
                         frames.fill([0.0; 2]);
                     }
-                    track.undo(frames, played);
+                    track.undo(frames, mixed);
                     to.push(frames);
                 })
             });

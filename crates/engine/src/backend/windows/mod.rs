@@ -6,6 +6,7 @@ pub use volumes::{Session, Sessions};
 use super::{Failure, Run};
 use crate::apps::Process;
 use crate::engine::{AppInfo, DeviceInfo, DeviceList};
+use crate::level::PacketClock;
 use crate::model::{DeviceRef, Input};
 use crate::puller::Puller;
 use crate::ring::Ring;
@@ -33,9 +34,11 @@ const RENDER_BUFFER: i64 = 30 * MS;
 const RENDER_SPARE: usize = SAMPLE_RATE as usize * 5 / 1000;
 /// How often a waiting thread looks up to see whether it should stop.
 const WAIT_MS: u32 = 100;
-/// How long after a change of its volume an app's sound arrives with that change.
-/// Measured as 31 to 41 ms, depending on where in its 10 ms cycle Windows is.
-const APP_AGE: Duration = Duration::from_millis(34);
+/// How long ago Windows gave a packet of an app's sound its volume, when it gets here.
+/// The first frame with a new volume was 31 to 44 ms behind the change on Windows Server
+/// 2025. That is this time, less the 10 ms of the packet, plus up to 10 ms of waiting
+/// for the next one.
+const APP_AGE: Duration = Duration::from_millis(39);
 
 const NOT_FOUND: u32 = 0x8007_0490;
 const ACCESS_DENIED: u32 = 0x8007_0005;
@@ -98,12 +101,13 @@ pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
 }
 
 /// Takes in the sound of one app and everything it started, at the volume Windows
-/// plays it. Also tells about when the last frame was played.
+/// plays it. Also tells when Windows mixed each part.
 pub fn listen(pid: u32, run: &Run, mut heard: impl FnMut(&mut [Frame], Instant)) -> Result<(), Failure> {
     let client = AudioClient::new_application_loopback_client(pid, true)?;
+    let mut clock = PacketClock::default();
     read(client, run, |frames| {
-        let now = Instant::now();
-        heard(frames, now.checked_sub(APP_AGE).unwrap_or(now));
+        let arrived = clock.arrived(Instant::now(), frames.len());
+        heard(frames, arrived.checked_sub(APP_AGE).unwrap_or(arrived));
     })
 }
 

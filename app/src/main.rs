@@ -120,7 +120,10 @@ fn job(name: &str) -> Option<i32> {
 
 /// Closes b3r Mix if it's open, in the way that lets it tidy up.
 fn close_window() {
-    let _ = Command::new("taskkill").args(["/IM", "b3r-mix.exe"]).status();
+    let mut kill = Command::new("taskkill");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut kill, 0x0800_0000); // no console window
+    let _ = kill.args(["/IM", "b3r-mix.exe"]).status();
     let start = Instant::now();
     while running_copies() > 1 && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(100));

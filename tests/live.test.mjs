@@ -9,7 +9,7 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
@@ -91,6 +91,16 @@ after(async () => {
   await close();
 });
 
+// One failed test shouldn't break the others.
+beforeEach(async () => {
+  if (app.exitCode !== null || app.signalCode !== null) await open();
+  if (await page.locator('#setup').isVisible()) await button('Done').click();
+  if (await button('Undo changes').isVisible()) await button('Undo changes').click();
+  if (await button('Unmute Game everywhere').isVisible()) await button('Unmute Game everywhere').click();
+  await button('Voicemod').click();
+  await sleep(1000);
+});
+
 test('hears a game without any setup', async () => {
   await sleep(2000);
   const { inputs } = await page.evaluate(() => window.__TAURI__.core.invoke('meters'));
@@ -128,13 +138,13 @@ test('the headphones column sets how loud the game plays, and OBS hears no diffe
   const change = await heard;
   console.log(`b3r Mix while turning the game off in the headphones: ${JSON.stringify(change)}`);
   about(change[700], 0.2 * 0.36);
-  assert.ok(change.peak < 0.2 * 0.36 * 1.5, `peak ${change.peak}`);
+  assert.ok(change.peak < 0.2 * 0.36 * 1.3, `peak ${change.peak}`);
   assert.ok(await volume('fake-game.exe') < 0.001);
 
   const quiet = await hear('b3r Mix Stream', 700);
   about(quiet[700], 0.2 * 0.36);
   console.log(`b3r Mix noise with the game off in the headphones: ${quiet.noiseDb} dB`);
-  assert.ok(quiet.noiseDb < -30);
+  assert.ok(quiet.noiseDb < -30, `${quiet.noiseDb} dB`);
   await button('Undo changes').click();
   await sleep(1000);
   about(await volume('fake-game.exe'), 0.64);
@@ -181,8 +191,11 @@ test('adds little delay', async () => {
   await page.getByRole('slider', { name: 'Music volume in Stream' }).fill('100');
   await page.getByRole('slider', { name: 'Music volume in Your headphones' }).fill('100');
   await sleep(4000);
-  const { ms } = await probe('delay', 'app', 'fake-beeper.exe', 'app', 'b3r-mix.exe', 8);
-  console.log(`b3r Mix adds ${ms} ms on the way to OBS`);
+  // What you hear, and what OBS hears.
+  const { recording } = await probe('list');
+  const [you, obs] = ['CABLE Output', 'b3r Mix Stream'].map((start) => recording.find(({ name }) => name.startsWith(start)).name);
+  const { ms, beeps: count } = await probe('delay', 'recording', you, 'recording', obs, 8);
+  console.log(`b3r Mix: OBS hears it ${ms} ms after you do (${count} beeps)`);
   beeps.kill();
   await button('Unmute Game everywhere').click();
   await button('Undo changes').click();
@@ -232,7 +245,7 @@ test('uses little of the processor', async () => {
   await sleep(5000);
   const share = (await seconds() - start) / 5;
   console.log(`b3r Mix used ${(share * 100).toFixed(1)}% of one core`);
-  assert.ok(share < 0.25);
+  assert.ok(share > 0 && share < 0.25);
 });
 
 test('installs, and uninstalling leaves nothing behind', async () => {

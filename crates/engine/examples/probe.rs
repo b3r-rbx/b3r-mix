@@ -176,7 +176,11 @@ fn delay(first: &Input, second: &Input, seconds: f64) -> Result<(), String> {
     let mut delays: Vec<f64> =
         a.iter().filter_map(|a| b.iter().map(|b| b - a).find(|d| (-0.02..0.4).contains(d))).collect();
     delays.sort_by(f64::total_cmp);
-    let middle = delays.get(delays.len() / 2).ok_or("heard no beeps")?;
+    let middle = delays.get(delays.len() / 2).ok_or(format!(
+        "heard {} and {} beeps, none together",
+        a.len(),
+        b.len()
+    ))?;
     println!("{}", serde_json::json!({ "ms": round(middle * 1000.0), "beeps": delays.len() }));
     Ok(())
 }

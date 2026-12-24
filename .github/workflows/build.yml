@@ -79,7 +79,7 @@ jobs:
         run: |
           kind=${{ job.status == 'success' && 'notice' || 'error' }}
           text=$(grep -E '# b3r Mix|^(not )?ok ' tests.log || true)
-          [ $kind = error ] && text=$(tail -c 6000 tests.log)
+          [ $kind = error ] && text+=$'\n\n'$(grep -vE '^ +(at |async |process\.|duration_ms|type:|\.\.\.)' tests.log | tail -c 4500)
           text=${text//'%'/'%25'}; text=${text//$'\r'/}; text=${text//$'\n'/'%0A'}
           echo "::$kind title=Test results::$text"
 
