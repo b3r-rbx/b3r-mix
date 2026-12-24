@@ -9,6 +9,7 @@ pub mod mixer;
 pub mod model;
 pub mod puller;
 pub mod ring;
+pub mod setup;
 
 pub mod backend;
 

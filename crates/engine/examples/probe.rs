@@ -5,7 +5,8 @@
 //!     probe listen <recording|playback|app> <device or exe> <seconds> <hz>...
 //!     probe run <settings.json> <seconds>
 //!
-//! `listen` prints how strong each tone is and how often the sound broke up.
+//! `listen` prints how strong each tone is, and in how many 20 ms pieces the first
+//! one broke up.
 
 use b3rmix_engine::backend::{self, Failure, Run};
 use b3rmix_engine::engine::{self, Engine};
@@ -102,20 +103,22 @@ fn listen(input: Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
     let frames = &frames[frames.len().min(SAMPLE_RATE as usize / 2)..];
     let mut report = serde_json::Map::new();
     report.insert("frames".into(), frames.len().into());
-    for &hz in tones {
-        report.insert(format!("{hz}"), round(strength(frames, hz)).into());
-    }
-    // In each 20 ms piece, the first tone should be as strong as it is overall.
-    if let Some(&hz) = tones.first() {
-        let whole = strength(frames, hz);
-        let pieces: Vec<f64> = frames.chunks_exact(960).map(|p| strength(p, hz)).collect();
-        let broken = pieces.iter().filter(|p| **p < whole * 0.7).count();
-        report.insert("broken".into(), broken.into());
-        report.insert("pieces".into(), pieces.len().into());
+    for (n, &hz) in tones.iter().enumerate() {
+        // Short pieces, because the clocks of two devices drift apart over time.
+        let pieces: Vec<f64> = frames.chunks_exact(PIECE).map(|p| strength(p, hz)).collect();
+        let average = pieces.iter().sum::<f64>() / pieces.len().max(1) as f64;
+        report.insert(format!("{hz}"), round(average).into());
+        if n == 0 {
+            let broken = pieces.iter().filter(|p| **p < average * 0.8).count();
+            report.insert("broken".into(), broken.into());
+        }
     }
     println!("{}", serde_json::Value::Object(report));
     Ok(())
 }
+
+/// 20 ms, in which every multiple of 50 Hz can be told apart.
+const PIECE: usize = 960;
 
 /// The amplitude of one frequency.
 fn strength(frames: &[Frame], hz: f64) -> f64 {
@@ -125,7 +128,7 @@ fn strength(frames: &[Frame], hz: f64) -> f64 {
         re += frame[0] as f64 * angle.cos();
         im += frame[0] as f64 * angle.sin();
     }
-    2.0 * (re * re + im * im).sqrt() / frames.len().max(1) as f64
+    2.0 * (re * re + im * im).sqrt() / frames.len() as f64
 }
 
 fn round(value: f64) -> f64 {

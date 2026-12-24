@@ -21,10 +21,11 @@ const BLOCK_TIME: Duration = Duration::from_micros(BLOCK as u64 * 1_000_000 / SA
 const GIVE_UP: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum StreamStatus {
     /// Nothing is chosen.
+    #[default]
     Off,
     Starting,
     Running,
@@ -33,7 +34,7 @@ pub enum StreamStatus {
     Failed { reason: String },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub inputs: [StreamStatus; INPUTS],
     pub outputs: [StreamStatus; MIXES],

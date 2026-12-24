@@ -1,0 +1,15 @@
+[package]
+name = "b3r-mix"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+b3rmix-engine = { path = "../crates/engine" }
+serde = { version = "1", features = ["derive"] }
+tauri = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"

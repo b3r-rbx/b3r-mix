@@ -1,0 +1,154 @@
+//! The running mixer together with its settings.
+
+use crate::store;
+use b3rmix_engine::engine::{is_running, list_devices, Engine, Meters, Status, StreamStatus};
+use b3rmix_engine::model::{
+    Action, HotkeyId, Hotkeys, Input, InputSlot, MicSource, Settings, DISCORD, MIC, MIXES,
+};
+use b3rmix_engine::setup;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const VOICEMOD_CHECK: Duration = Duration::from_secs(2);
+
+/// Everything the window shows, apart from the meters.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    settings: Settings,
+    changed: bool,
+    status: Status,
+    voicemod_lost: bool,
+    /// Mixes that would feed back into themselves.
+    loops: [bool; MIXES],
+    taken_hotkeys: Vec<HotkeyId>,
+}
+
+pub struct Mix {
+    settings: Settings,
+    engine: Option<Engine>,
+    file: PathBuf,
+    unsaved: bool,
+    taken_hotkeys: Vec<HotkeyId>,
+    voicemod_open: bool,
+    voicemod_checked: Instant,
+    shown: (Option<Status>, bool),
+}
+
+impl Mix {
+    pub fn start(file: PathBuf) -> Self {
+        let saved = store::load(&file);
+        let unsaved = saved.is_none();
+        let settings = saved.unwrap_or_else(|| {
+            let mut settings = Settings::default();
+            if let Ok(list) = list_devices() {
+                settings.devices = setup::first_devices(&list);
+            }
+            settings
+        });
+        Self {
+            engine: Some(Engine::start(&settings)),
+            settings,
+            file,
+            unsaved,
+            taken_hotkeys: Vec::new(),
+            voicemod_open: is_running("voicemod"),
+            voicemod_checked: Instant::now(),
+            shown: (None, false),
+        }
+    }
+
+    pub fn apply(&mut self, action: Action) {
+        self.settings.apply(action);
+        self.unsaved = true;
+        if let Some(engine) = &mut self.engine {
+            engine.update(&self.settings);
+        }
+    }
+
+    pub fn press(&mut self, id: HotkeyId) {
+        let action = match id {
+            HotkeyId::Mic => Action::ToggleMute { channel: MIC },
+            HotkeyId::Discord => Action::ToggleMute { channel: DISCORD },
+            // Pressing again goes back, but never to a Voicemod that isn't there.
+            HotkeyId::Backup => Action::SetSource {
+                source: match self.settings.source {
+                    MicSource::Backup if !self.voicemod_gone() => MicSource::Voicemod,
+                    _ => MicSource::Backup,
+                },
+            },
+        };
+        self.apply(action);
+    }
+
+    pub fn hotkeys(&self) -> &Hotkeys {
+        &self.settings.hotkeys
+    }
+
+    pub fn set_taken_hotkeys(&mut self, taken: Vec<HotkeyId>) {
+        self.taken_hotkeys = taken;
+    }
+
+    pub fn meters(&self) -> Meters {
+        self.engine.as_ref().map(Engine::meters).unwrap_or_default()
+    }
+
+    pub fn view(&mut self) -> View {
+        let status = self.status();
+        let voicemod_lost = self.voicemod_lost();
+        self.shown = (Some(status.clone()), voicemod_lost);
+        View {
+            changed: self.settings.changed(),
+            loops: setup::loops(&self.settings.devices),
+            settings: self.settings.clone(),
+            status,
+            voicemod_lost,
+            taken_hotkeys: self.taken_hotkeys.clone(),
+        }
+    }
+
+    /// Regular upkeep. Returns whether the window should be told about a change.
+    pub fn check(&mut self) -> bool {
+        if self.voicemod_checked.elapsed() > VOICEMOD_CHECK {
+            self.voicemod_checked = Instant::now();
+            self.voicemod_open = is_running("voicemod");
+        }
+        if self.unsaved && store::save(&self.file, &self.settings).is_ok() {
+            self.unsaved = false;
+        }
+        self.shown != (Some(self.status()), self.voicemod_lost())
+    }
+
+    /// Saves and lets go of all devices before the app closes.
+    pub fn finish(&mut self) {
+        if self.unsaved {
+            let _ = store::save(&self.file, &self.settings);
+        }
+        self.engine = None;
+    }
+
+    fn status(&self) -> Status {
+        self.engine.as_ref().map(Engine::status).unwrap_or_default()
+    }
+
+    fn voicemod_lost(&self) -> bool {
+        self.settings.source == MicSource::Voicemod && self.voicemod_gone()
+    }
+
+    /// Voicemod's microphone stays in Windows after Voicemod closes and only goes
+    /// silent, so the app itself has to be checked too.
+    fn voicemod_gone(&self) -> bool {
+        let slot = InputSlot::Voicemod as usize;
+        let is_voicemod = match &self.settings.devices.inputs[slot] {
+            Input::None => return false,
+            Input::Recording(device) => device.name.to_lowercase().contains("voicemod"),
+            _ => false,
+        };
+        let broken = matches!(
+            self.status().inputs[slot],
+            StreamStatus::Missing | StreamStatus::Failed { .. }
+        );
+        broken || (is_voicemod && !self.voicemod_open)
+    }
+}

@@ -1,0 +1,38 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install tools
+        run: npm ci
+
+      - name: Run the tests
+        run: cargo test --workspace --release
+
+      - name: Build the installer
+        run: npx tauri build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: b3r-mix-installer
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
