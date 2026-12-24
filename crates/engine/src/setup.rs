@@ -7,7 +7,7 @@ use crate::model::{DeviceRef, Devices, Input, InputSlot, OutputSlot, MIXES};
 const VIRTUAL: [&str; 8] =
     ["virtual", "cable", "vb-audio", "voicemod", "voicemeeter", "wave link", "steam streaming", "b3r mix"];
 
-fn is_virtual(name: &str) -> bool {
+pub(crate) fn is_virtual(name: &str) -> bool {
     let name = name.to_lowercase();
     VIRTUAL.iter().any(|word| name.contains(word))
 }
@@ -42,6 +42,7 @@ pub fn choose_apps(devices: &mut Devices) {
     devices.inputs[InputSlot::Game as usize] = Input::Others;
     devices.inputs[InputSlot::Discord as usize] = Input::App { exe: "Discord.exe".into() };
     devices.inputs[InputSlot::Music as usize] = Input::App { exe: "Spotify.exe".into() };
+    devices.inputs[InputSlot::Browser as usize] = Input::Browsers;
 }
 
 /// Which mixes are sent to a device that is also listened to. Those would hear
@@ -57,13 +58,19 @@ pub fn loops(devices: &Devices) -> [bool; MIXES] {
     })
 }
 
+/// The end of a cable that other apps listen to, when b3r Mix plays into `output`.
+pub fn other_end(output: &DeviceRef, list: &DeviceList) -> Option<DeviceRef> {
+    let end = list.recording.iter().find(|d| same_cable(&output.name, &d.name))?;
+    Some(DeviceRef { id: end.id.clone(), name: end.name.clone() })
+}
+
 /// Whether two names are the ends of one virtual cable, such as "Speakers (VB-Audio
 /// Virtual Cable)" and "CABLE Output (VB-Audio Virtual Cable)".
 ///
 /// The part in brackets names the driver. Drivers with several cables number them in
 /// front of it, as in "Line 2 (Virtual Audio Cable)". Both ends of b3r Mix's own cables
 /// have the same name.
-fn same_cable(playback: &str, recording: &str) -> bool {
+pub(crate) fn same_cable(playback: &str, recording: &str) -> bool {
     let cable = |name: &str| {
         let name = name.to_lowercase().replace("16ch", "").replace("16 ch", "");
         let (front, driver) = name.split_once('(')?;
@@ -138,7 +145,7 @@ mod tests {
         assert!(same_cable("Line 1 (Virtual Audio Cable)", "Line 1 (Virtual Audio Cable)"));
         assert!(!same_cable("Line 1 (Virtual Audio Cable)", "Line 2 (Virtual Audio Cable)"));
         assert!(same_cable("b3r Mix Stream (b3r Mix)", "b3r Mix Stream (2- Steam Streaming Microphone)"));
-        assert!(!same_cable("b3r Mix Stream (b3r Mix)", "b3r Mix Discord (b3r Mix)"));
+        assert!(!same_cable("b3r Mix Stream (b3r Mix)", "b3r Mix Voice (b3r Mix)"));
         assert!(!same_cable("CABLE-A Input (VB-Audio Cable A)", "CABLE-B Output (VB-Audio Cable B)"));
         assert!(!same_cable("Speakers (Realtek(R) Audio)", "Microphone (Realtek(R) Audio)"));
     }

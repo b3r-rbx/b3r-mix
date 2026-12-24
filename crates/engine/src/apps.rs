@@ -3,8 +3,8 @@
 //! Windows can hand over the sound of one process together with everything it
 //! started. Nothing may be in two of those groups, or it would be heard twice.
 
-use crate::mixer::INPUTS;
-use crate::model::Input;
+use crate::model::{Input, INPUTS};
+use crate::programs::{is_browser, Program};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,77 +28,124 @@ pub struct Share {
 /// More separate apps than this at once would only cost time.
 const MOST_ROOTS: usize = 12;
 
-/// Programs that play a finished mix or your own voice. As "another app" they would
-/// send it round in circles.
-fn is_audio_tool(exe: &str) -> bool {
-    let exe = exe.to_lowercase();
-    exe.starts_with("voicemod")
-        || ["obs64.exe", "obs32.exe", "streamlabs obs.exe", "streamlabs desktop.exe"].contains(&exe.as_str())
-}
-
-/// `playing` are the processes that have sound open, and `own` is b3r Mix itself.
-/// Channels that don't listen to apps get nothing.
+/// `players` are the processes that play sound or did before, the ones that do now first.
+/// `own` is b3r Mix itself. Channels that don't listen to apps get nothing.
 pub fn divide(
     all: &[Process],
-    playing: &HashSet<u32>,
+    players: &[u32],
     inputs: &[Input; INPUTS],
     own: u32,
 ) -> [Option<Share>; INPUTS] {
     let mut shares: [Option<Share>; INPUTS] = Default::default();
     let mut taken = tree(all, own);
-    for process in all.iter().filter(|p| is_audio_tool(&p.exe)) {
+    for process in all.iter().filter(|p| Program::of(&p.exe).is_some_and(Program::is_audio_tool)) {
         taken.extend(tree(all, process.pid));
     }
+    let chosen: Vec<&str> = inputs
+        .iter()
+        .filter_map(|input| match input {
+            Input::App { exe } => Some(exe.as_str()),
+            _ => None,
+        })
+        .collect();
 
-    for (share, input) in shares.iter_mut().zip(inputs) {
-        let Input::App { exe } = input else { continue };
-        let new = share.insert(Share::default());
-        for root in starters(all, exe) {
-            new.open = true;
-            if !taken.contains(&root) {
-                let members = tree(all, root);
-                taken.extend(&members);
-                new.members.extend(members);
-                new.roots.push(root);
-            }
-        }
-        // An app that was opened several times. Quiet copies aren't worth listening to.
-        if new.roots.len() > 1 && new.roots.iter().any(|root| plays(all, *root, playing)) {
-            new.roots.retain(|root| plays(all, *root, playing));
-        }
-        new.roots.truncate(MOST_ROOTS);
+    let slots = |kind: fn(&Input) -> bool| (0..INPUTS).filter(move |slot| kind(&inputs[*slot]));
+    for slot in slots(|input| matches!(input, Input::App { .. })) {
+        let Input::App { exe } = &inputs[slot] else { continue };
+        let share = shares[slot].insert(Share::default());
+        share.add(all, players, exe, &chosen, &mut taken);
     }
-
-    if let Some(share) = inputs.iter().position(|i| *i == Input::Others).map(|i| &mut shares[i]) {
-        let free = |pid: u32| tree(all, pid).is_disjoint(&taken);
-        let mut each: Vec<u32> = playing.iter().copied().filter(|pid| *pid != 0 && free(*pid)).collect();
-        each.sort_unstable();
-        // Leaves out whatever another one started already.
-        let mut roots: Vec<u32> = Vec::new();
-        for pid in each {
-            if !roots.iter().any(|root| tree(all, *root).contains(&pid)) {
-                let below = tree(all, pid);
-                roots.retain(|root| !below.contains(root));
-                roots.push(pid);
+    if let Some(slot) = slots(|input| *input == Input::Browsers).next() {
+        let share = shares[slot].insert(Share::default());
+        let mut open: Vec<&str> = Vec::new();
+        for exe in all.iter().map(|p| p.exe.as_str()).filter(|exe| is_browser(exe)) {
+            if !open.iter().chain(&chosen).any(|known| known.eq_ignore_ascii_case(exe)) {
+                open.push(exe);
             }
         }
-        roots.truncate(MOST_ROOTS);
+        for exe in open {
+            share.add(all, players, exe, &chosen, &mut taken);
+        }
+    }
+    if let Some(slot) = slots(|input| *input == Input::Others).next() {
+        let free = |pid: &u32| *pid != 0 && tree(all, *pid).is_disjoint(&taken);
+        let roots = heads(all, players.iter().copied().filter(free));
         let members = roots.iter().flat_map(|root| tree(all, *root)).collect();
-        *share = Some(Share { open: true, roots, members });
+        shares[slot] = Some(Share { open: true, roots, members });
+    }
+    for share in shares.iter_mut().flatten() {
+        share.roots.truncate(MOST_ROOTS);
     }
     shares
 }
 
-fn plays(all: &[Process], root: u32, playing: &HashSet<u32>) -> bool {
-    !tree(all, root).is_disjoint(playing)
+impl Share {
+    /// Adds one app with everything it started, apart from what is an app of its own: a
+    /// link in Discord can open a browser, and a browser can start a game.
+    fn add(
+        &mut self,
+        all: &[Process],
+        players: &[u32],
+        exe: &str,
+        chosen: &[&str],
+        taken: &mut HashSet<u32>,
+    ) {
+        let opens_others = is_browser(exe) || Program::of(exe) == Some(Program::Discord);
+        let is_other = |p: &Process| {
+            opens_others || is_browser(&p.exe) || chosen.iter().any(|c| c.eq_ignore_ascii_case(&p.exe))
+        };
+        let is_own = |p: &Process| p.exe.eq_ignore_ascii_case(exe) || !is_other(p);
+        let mut roots = Vec::new();
+        for starter in starters(all, exe) {
+            self.open = true;
+            if taken.contains(&starter) {
+                continue;
+            }
+            let members = family(all, starter, |p| !taken.contains(&p.pid) && is_own(p));
+            let everyone = tree(all, starter);
+            let playing = |pid: &u32| players.contains(pid) && everyone.contains(pid);
+            if players.iter().filter(|pid| playing(pid)).all(|pid| members.contains(pid)) {
+                roots.push(starter);
+            } else {
+                // Listening to all of it would bring in something that isn't part of it.
+                roots.extend(heads(all, players.iter().copied().filter(|pid| members.contains(pid))));
+            }
+            self.members.extend(&members);
+            taken.extend(members);
+        }
+        // An app that was opened several times. Quiet copies aren't worth listening to.
+        let plays = |root: &u32| tree(all, *root).iter().any(|pid| players.contains(pid));
+        if roots.len() > 1 && roots.iter().any(plays) {
+            roots.retain(plays);
+        }
+        self.roots.extend(roots);
+    }
+}
+
+/// Leaves out whatever another one of these started already.
+fn heads(all: &[Process], pids: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut heads: Vec<u32> = Vec::new();
+    for pid in pids {
+        if !heads.iter().any(|head| tree(all, *head).contains(&pid)) {
+            let below = tree(all, pid);
+            heads.retain(|head| !below.contains(head));
+            heads.push(pid);
+        }
+    }
+    heads
 }
 
 /// A process and everything it started.
-fn tree(all: &[Process], root: u32) -> HashSet<u32> {
+pub fn tree(all: &[Process], root: u32) -> HashSet<u32> {
+    family(all, root, |_| true)
+}
+
+/// The same, without the ones that don't belong to it and what those started.
+fn family(all: &[Process], root: u32, belongs: impl Fn(&Process) -> bool) -> HashSet<u32> {
     let mut found = HashSet::from([root]);
     let mut open = vec![root];
     while let Some(parent) = open.pop() {
-        for child in all.iter().filter(|p| p.parent == parent) {
+        for child in all.iter().filter(|p| p.parent == parent && belongs(p)) {
             if found.insert(child.pid) {
                 open.push(child.pid);
             }
@@ -140,9 +187,9 @@ mod tests {
         Input::App { exe: exe.into() }
     }
 
-    /// Voicemod, backup, game, Discord and music.
+    /// Voicemod, backup, game, Discord, music and browser.
     fn usual() -> [Input; INPUTS] {
-        [Input::None, Input::None, Input::Others, app("Discord.exe"), app("Spotify.exe")]
+        [Input::None, Input::None, Input::Others, app("Discord.exe"), app("Spotify.exe"), Input::Browsers]
     }
 
     fn roots(shares: &[Option<Share>; INPUTS], slot: usize) -> Vec<u32> {
@@ -159,20 +206,63 @@ mod tests {
             (30, 1, "chrome.exe"),
             (31, 30, "chrome.exe"),
         ]);
-        let playing = HashSet::from([0, 11, 21, 31, 901]);
-        let shares = divide(&all, &playing, &usual(), OWN);
+        let shares = divide(&all, &[0, 11, 21, 31, 901], &usual(), OWN);
 
         assert!(shares[0].is_none() && shares[1].is_none());
-        assert_eq!(roots(&shares, 2), [21, 31]);
+        assert_eq!(roots(&shares, 2), [21]);
         assert_eq!(roots(&shares, 3), [10]);
         assert_eq!(shares[3].as_ref().unwrap().members, HashSet::from([10, 11]));
         assert_eq!(shares[4], Some(Share::default()), "Spotify isn't open");
+        assert_eq!(roots(&shares, 5), [30]);
+
+        let mut inputs = usual();
+        inputs[5] = Input::None;
+        assert_eq!(
+            roots(&divide(&all, &[21, 31], &inputs, OWN), 2),
+            [21, 31],
+            "browsers are other apps, too"
+        );
+    }
+
+    #[test]
+    fn a_game_started_from_a_website_is_no_browser() {
+        let all = processes(&[
+            (30, 1, "chrome.exe"),
+            (31, 30, "chrome.exe"),
+            (32, 30, "chrome.exe"),
+            (40, 30, "RobloxPlayerBeta.exe"),
+        ]);
+        let shares = divide(&all, &[31, 40], &usual(), OWN);
+        assert_eq!(roots(&shares, 5), [31], "listening to all of Chrome would bring in the game");
+        assert_eq!(shares[5].as_ref().unwrap().members, HashSet::from([30, 31, 32]));
+        assert_eq!(roots(&shares, 2), [40]);
+    }
+
+    #[test]
+    fn what_discord_opens_is_not_discord() {
+        let all = processes(&[
+            (10, 1, "Discord.exe"),
+            (11, 10, "Discord.exe"),
+            (30, 10, "firefox.exe"),
+            (40, 10, "RobloxPlayerBeta.exe"),
+        ]);
+        let shares = divide(&all, &[11, 30, 40], &usual(), OWN);
+        assert_eq!((roots(&shares, 2), roots(&shares, 3), roots(&shares, 5)), (vec![40], vec![11], vec![30]));
+    }
+
+    #[test]
+    fn a_browser_chosen_for_the_music_is_only_heard_there() {
+        let all = processes(&[(30, 1, "chrome.exe"), (31, 30, "chrome.exe"), (35, 1, "msedge.exe")]);
+        let mut inputs = usual();
+        inputs[4] = app("chrome.exe");
+        let shares = divide(&all, &[31, 35], &inputs, OWN);
+        assert_eq!((roots(&shares, 4), roots(&shares, 5)), (vec![30], vec![35]));
     }
 
     #[test]
     fn a_game_and_its_launcher_are_heard_once() {
         let all = processes(&[(20, 1, "steam.exe"), (21, 20, "game.exe")]);
-        let shares = divide(&all, &HashSet::from([20, 21]), &usual(), OWN);
+        let shares = divide(&all, &[20, 21], &usual(), OWN);
         assert_eq!(roots(&shares, 2), [20]);
         assert_eq!(shares[2].as_ref().unwrap().members, HashSet::from([20, 21]));
     }
@@ -181,41 +271,41 @@ mod tests {
     fn what_started_discord_or_b3r_mix_is_left_out() {
         // Listening to explorer.exe would bring in Discord and b3r Mix as well.
         let all = processes(&[(10, 1, "Discord.exe"), (21, 1, "game.exe")]);
-        let shares = divide(&all, &HashSet::from([1, 10, 21]), &usual(), OWN);
+        let shares = divide(&all, &[1, 10, 21], &usual(), OWN);
         assert_eq!(roots(&shares, 2), [21]);
     }
 
     #[test]
     fn obs_and_voicemod_never_count_as_another_app() {
         let all = processes(&[(40, 1, "obs64.exe"), (50, 1, "VoicemodV3.exe"), (51, 50, "helper.exe")]);
-        let shares = divide(&all, &HashSet::from([40, 50, 51]), &usual(), OWN);
+        let shares = divide(&all, &[40, 50, 51], &usual(), OWN);
         assert!(roots(&shares, 2).is_empty());
     }
 
     #[test]
     fn an_app_that_is_open_twice_is_heard_where_it_plays() {
         let all = processes(&[(10, 1, "Discord.exe"), (12, 1, "discord.exe"), (13, 12, "discord.exe")]);
-        let quiet = divide(&all, &HashSet::new(), &usual(), OWN);
+        let quiet = divide(&all, &[], &usual(), OWN);
         assert_eq!(roots(&quiet, 3), [12, 10]);
-        let playing = divide(&all, &HashSet::from([10]), &usual(), OWN);
+        let playing = divide(&all, &[10], &usual(), OWN);
         assert_eq!(roots(&playing, 3), [10]);
     }
 
     #[test]
     fn an_app_chosen_for_two_channels_only_counts_for_the_first() {
         let all = processes(&[(10, 1, "chrome.exe")]);
-        let inputs = [Input::None, Input::None, app("chrome.exe"), app("chrome.exe"), Input::Others];
-        let shares = divide(&all, &HashSet::from([10]), &inputs, OWN);
+        let chrome = || app("chrome.exe");
+        let inputs = [Input::None, Input::None, chrome(), chrome(), Input::Others, Input::Browsers];
+        let shares = divide(&all, &[10], &inputs, OWN);
         assert_eq!(roots(&shares, 2), [10]);
-        assert!(roots(&shares, 3).is_empty());
-        assert!(roots(&shares, 4).is_empty());
+        assert!((3..6).all(|slot| roots(&shares, slot).is_empty()));
         assert!(shares[3].as_ref().unwrap().open);
     }
 
     #[test]
     fn numbers_that_point_in_a_circle_do_no_harm() {
         let all = processes(&[(10, 11, "a.exe"), (11, 10, "b.exe")]);
-        let shares = divide(&all, &HashSet::from([10, 11]), &usual(), OWN);
+        let shares = divide(&all, &[10, 11], &usual(), OWN);
         assert_eq!(roots(&shares, 2), [10]);
     }
 }

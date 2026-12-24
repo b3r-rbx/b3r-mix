@@ -32,7 +32,7 @@ impl VoiceDetector {
         // The floor drops quickly to a quieter room and creeps up slowly, so
         // the pauses in speech keep it down.
         self.floor_db = if self.level_db < self.floor_db {
-            self.floor_db + (self.level_db - self.floor_db) * 0.1
+            self.floor_db + (self.level_db - self.floor_db) * 20.0 / BLOCKS_PER_SECOND
         } else {
             (self.floor_db + 2.0 / BLOCKS_PER_SECOND).min(self.level_db)
         }
@@ -81,6 +81,11 @@ impl Ducker {
 mod tests {
     use super::*;
 
+    /// How many blocks there are in this time.
+    fn blocks(seconds: f32) -> usize {
+        (seconds * BLOCKS_PER_SECOND) as usize
+    }
+
     fn block(amplitude: f32) -> Vec<Frame> {
         (0..BLOCK)
             .map(|i| {
@@ -94,31 +99,31 @@ mod tests {
     fn background_noise_is_not_talking() {
         let mut voice = VoiceDetector::default();
         let hiss = block(0.002); // -54 dB
-        let talking = (0..400).filter(|_| voice.process(&hiss)).count();
+        let talking = (0..blocks(2.0)).filter(|_| voice.process(&hiss)).count();
         assert_eq!(talking, 0);
     }
 
     #[test]
     fn speech_with_pauses_stays_detected_then_ends() {
         let mut voice = VoiceDetector::default();
-        for i in 0..2000 {
-            // 0.3 s of speech, 0.2 s of pause, for ten seconds.
-            let talking = voice.process(&block(if i % 100 < 60 { 0.2 } else { 0.001 }));
+        for i in 0..blocks(10.0) {
+            let speaks = i % blocks(0.5) < blocks(0.3);
+            let talking = voice.process(&block(if speaks { 0.2 } else { 0.001 }));
             assert!(talking, "lost the voice at block {i}");
         }
-        let after = (0..400).filter(|_| voice.process(&block(0.001))).count();
-        assert!(after < 150, "kept hearing a voice for {after} blocks");
+        let after = (0..blocks(2.0)).filter(|_| voice.process(&block(0.001))).count();
+        assert!(after < blocks(0.75), "kept hearing a voice for {after} blocks");
     }
 
     #[test]
     fn music_goes_down_and_comes_back() {
         let mut ducker = Ducker::default();
         let mut gain = 1.0;
-        for _ in 0..40 {
+        for _ in 0..blocks(0.2) {
             gain = ducker.next(true, 0.25);
         }
         assert!((gain - 0.25).abs() < 1e-3);
-        for _ in 0..200 {
+        for _ in 0..blocks(1.0) {
             gain = ducker.next(false, 0.25);
         }
         assert!((gain - 1.0).abs() < 1e-3);

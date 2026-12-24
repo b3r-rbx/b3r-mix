@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::core::{implement, Interface, Ref, Result, PWSTR};
 use windows::Win32::Foundation::S_OK;
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
@@ -25,6 +26,7 @@ pub struct Session {
     /// Different every time.
     pub id: String,
     volume: ISimpleAudioVolume,
+    meter: IAudioMeterInformation,
 }
 
 impl Session {
@@ -35,6 +37,21 @@ impl Session {
     /// Also works for a while after the app has closed.
     pub fn set_volume(&self, volume: f32) -> bool {
         unsafe { self.volume.SetMasterVolume(volume, std::ptr::null()).is_ok() }
+    }
+
+    /// Whether it was switched off in the volume mixer of Windows.
+    pub fn is_muted(&self) -> bool {
+        unsafe { self.volume.GetMute().is_ok_and(|muted| muted.as_bool()) }
+    }
+
+    /// Does what the button in the volume mixer does.
+    pub fn mute(&self, on: bool) -> bool {
+        unsafe { self.volume.SetMute(on, std::ptr::null()).is_ok() }
+    }
+
+    /// What the meter in Windows' volume mixer shows.
+    pub fn peak(&self) -> f32 {
+        unsafe { self.meter.GetPeakValue().unwrap_or(0.0) }
     }
 }
 
@@ -124,6 +141,7 @@ impl Device {
                 app: take(session.GetSessionIdentifier()?),
                 id: take(session.GetSessionInstanceIdentifier()?),
                 volume: session.cast()?,
+                meter: session.cast()?,
             });
         }
         Ok(())

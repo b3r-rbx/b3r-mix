@@ -7,15 +7,17 @@
 //!     probe delay <recording|playback|app> <first> <recording|playback|app> <second> <seconds>
 //!     probe run <settings.json> <seconds>
 //!     probe volume <exe>
+//!     probe mute <exe> <on|off>
 //!     probe cables <create|find|remove>
 //!
 //! `listen` prints how strong each tone is, in how many 20 ms pieces the first one
-//! broke up, and how much noise there is beside it. `delay` hears the beeps in two places and prints how many
-//! milliseconds later they reach the second one. `volume` prints how loud Windows
-//! plays an app. `cables` needs Steam, and administrator rights to change anything.
+//! broke up, and how loud it hisses above all tones. `delay` hears the beeps in two
+//! places and prints how many milliseconds later they reach the second one. `volume`
+//! prints how loud Windows plays an app, and `mute` presses its button in the volume
+//! mixer. `cables` needs Steam, and administrator rights to change anything.
 
 use b3rmix_engine::apps;
-use b3rmix_engine::backend::{self, Failure, Run, Sessions};
+use b3rmix_engine::backend::{self, Failure, Run, Session, Sessions};
 use b3rmix_engine::cables::{self, Cable, CableError};
 use b3rmix_engine::engine::{self, Engine};
 use b3rmix_engine::model::{DeviceRef, Input, Settings};
@@ -56,6 +58,10 @@ fn main() -> Result<(), String> {
         }
         ["run", file, seconds] => run(file, number(seconds)?),
         ["volume", exe] => volume(exe),
+        ["mute", exe, how] => {
+            let done = sessions(exe)?.iter().all(|session| session.mute(how == "on"));
+            done.then_some(()).ok_or(format!("{exe} can't be muted"))
+        }
         ["cables", what] => {
             match what {
                 "create" => cables::create().map_err(CableError::text)?,
@@ -65,7 +71,7 @@ fn main() -> Result<(), String> {
             println!("{:#?}", Cable::ALL.map(cables::find));
             Ok(())
         }
-        _ => Err("use: probe list | tone | beep | listen | delay | run | volume | cables".into()),
+        _ => Err("use: probe list | tone | beep | listen | delay | run | volume | mute | cables".into()),
     }
 }
 
@@ -202,11 +208,9 @@ fn listen(input: &Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
         if n == 0 {
             let broken = pieces.iter().filter(|p| **p < average * 0.8).count();
             report.insert("broken".into(), broken.into());
-            let mut noise: Vec<f64> = frames.chunks_exact(PIECE).map(|p| noise(p, hz)).collect();
-            noise.sort_by(f64::total_cmp);
-            report.insert("noiseDb".into(), round(noise.get(noise.len() / 2).copied().unwrap_or(0.0)).into());
         }
     }
+    report.insert("hissDb".into(), round(20.0 * hiss(frames).max(1e-9).log10()).into());
     println!("{}", serde_json::Value::Object(report));
     Ok(())
 }
@@ -225,11 +229,27 @@ fn strength(frames: &[Frame], hz: f64) -> f64 {
     2.0 * (re * re + im * im).sqrt() / frames.len() as f64
 }
 
-/// How far everything else is below that frequency.
-fn noise(frames: &[Frame], hz: f64) -> f64 {
-    let all = frames.iter().map(|f| (f[0] as f64).powi(2)).sum::<f64>() / frames.len() as f64;
-    let tone = strength(frames, hz).powi(2) / 2.0;
-    10.0 * ((all - tone).max(1e-20) / tone.max(1e-20)).log10()
+/// How strong the sound is above 4 kHz, where the tones in the tests have nothing.
+fn hiss(frames: &[Frame]) -> f64 {
+    let mut signal: Vec<f64> = frames.iter().map(|f| f[0] as f64).collect();
+    // The four parts of an eighth order Butterworth filter.
+    for part in 0..4 {
+        let angle = TAU * 4000.0 / SAMPLE_RATE as f64;
+        let width = angle.sin() * (((2 * part + 1) as f64 * TAU / 32.0).cos());
+        let (scale, edge) = (1.0 + width, (1.0 + angle.cos()) / 2.0);
+        let (mut one, mut two) = (0.0, 0.0);
+        for sample in &mut signal {
+            let out = (edge * *sample + one) / scale;
+            one = -2.0 * edge * *sample + 2.0 * angle.cos() * out + two;
+            two = edge * *sample - (1.0 - width) * out;
+            *sample = out;
+        }
+    }
+    let power = |piece: &[f64]| piece.iter().map(|s| s * s).sum::<f64>() / piece.len() as f64;
+    // The middle one, so that a click doesn't count.
+    let mut pieces: Vec<f64> = signal.chunks_exact(PIECE).map(power).collect();
+    pieces.sort_by(f64::total_cmp);
+    pieces.get(pieces.len() / 2).map_or(0.0, |power| power.sqrt())
 }
 
 fn round(value: f64) -> f64 {
@@ -252,12 +272,16 @@ fn run(file: &str, seconds: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn volume(exe: &str) -> Result<(), String> {
+fn sessions(exe: &str) -> Result<Vec<Session>, String> {
     backend::prepare_audio_thread();
     let processes = backend::processes();
     let ours = |pid| processes.iter().any(|p| p.pid == pid && p.exe.eq_ignore_ascii_case(exe));
-    let sessions = Sessions::new(Arc::default())?.list();
-    let volumes: Vec<f32> = sessions.iter().filter(|s| ours(s.pid)).filter_map(|s| s.volume()).collect();
+    let all = Sessions::new(Arc::default())?.list();
+    Ok(all.into_iter().filter(|session| ours(session.pid)).collect())
+}
+
+fn volume(exe: &str) -> Result<(), String> {
+    let volumes: Vec<f32> = sessions(exe)?.iter().filter_map(Session::volume).collect();
     println!("{}", serde_json::json!({ "volumes": volumes }));
     Ok(())
 }

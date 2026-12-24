@@ -1,4 +1,4 @@
-//! b3r Mix's own virtual cables, which carry the stream and Discord mixes to other
+//! b3r Mix's own virtual cables, which carry the stream and voice chat mixes to other
 //! apps. How they are made is in the Windows part of [`crate::backend`].
 
 use crate::backend::cables as backend;
@@ -7,20 +7,23 @@ use crate::model::{DeviceRef, Devices, Input, InputSlot, OutputSlot};
 use crate::setup::real_device;
 use serde::Serialize;
 
+/// What the voice cable was called up to version 0.2.
+const VOICE_BEFORE: &str = "b3r Mix Discord";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cable {
     Stream,
-    Discord,
+    Voice,
 }
 
 impl Cable {
-    pub const ALL: [Cable; 2] = [Cable::Stream, Cable::Discord];
+    pub const ALL: [Cable; 2] = [Cable::Stream, Cable::Voice];
 
     /// What other apps show. Windows can add a number.
     pub fn name(self) -> &'static str {
         match self {
             Cable::Stream => "b3r Mix Stream",
-            Cable::Discord => "b3r Mix Discord",
+            Cable::Voice => "b3r Mix Voice",
         }
     }
 
@@ -44,8 +47,9 @@ pub struct Cables {
     /// The driver they run on comes with Steam.
     pub steam: bool,
     pub ready: bool,
-    /// Making them again would help: version 0.2.0 gave them names that not every app
-    /// shows, and could leave Windows with a default mic that nobody can use.
+    /// Making them again would help: older versions gave them names that not every app
+    /// shows or that say too little, and could leave Windows with a default mic that
+    /// nobody can use.
     pub outdated: bool,
 }
 
@@ -126,9 +130,9 @@ fn lost_mic(list: &DeviceList) -> bool {
 
 /// Whether this can't be what someone wants as their usual device: the silent one that
 /// comes with Steam's driver, the stream as a mic, or a cable as headphones. Using the
-/// Discord cable as the usual mic is fine, because it carries your voice.
+/// voice cable as the usual mic is fine.
 pub fn is_poor_default(name: &str, playback: bool) -> bool {
-    if name.starts_with(Cable::Discord.name()) {
+    if [Cable::Voice.name(), VOICE_BEFORE].iter().any(|voice| name.starts_with(voice)) {
         return playback;
     }
     name.starts_with(Cable::Stream.name()) || name.to_lowercase().contains("steam streaming microphone")
@@ -151,6 +155,12 @@ pub fn give_defaults_back(before: Defaults, devices: &Devices) {
     };
     let headphones = devices.outputs[OutputSlot::Headphones as usize].clone();
     backend::give_defaults_back(before, mic, headphones.or_else(|| real_device(&list.playback)));
+}
+
+/// Makes this the device that Windows gives to apps that don't choose one themselves.
+pub fn use_by_default(device: DeviceRef, playback: bool) -> Result<(), String> {
+    backend::use_by_default(device, playback)
+        .map_err(|code| format!("Windows didn't change it: {} ({code:#010x})", backend::describe(code)))
 }
 
 /// Starts this program again with administrator rights, which Windows asks the person
@@ -178,19 +188,18 @@ mod tests {
         const REAL: &str = "Headset Microphone (Arctis 7 Chat)";
         assert!(lost_mic(&list("Microphone (Steam Streaming Microphone)", REAL)));
         assert!(lost_mic(&list("b3r Mix Stream (3- b3r Mix Stream)", REAL)));
+        assert!(!lost_mic(&list("b3r Mix Voice (b3r Mix Voice)", REAL)));
         assert!(!lost_mic(&list("b3r Mix Discord (2- Steam Streaming Microphone)", REAL)));
         assert!(!lost_mic(&list("Microphone (Voicemod Virtual Audio Device (WDM))", REAL)));
-        assert!(!lost_mic(&list(
-            "Microphone (Steam Streaming Microphone)",
-            "b3r Mix Discord (b3r Mix Discord)"
-        )));
-        assert!(is_poor_default("b3r Mix Discord (b3r Mix Discord)", true), "as headphones");
+        assert!(!lost_mic(&list("Microphone (Steam Streaming Microphone)", "b3r Mix Voice (b3r Mix Voice)")));
+        assert!(is_poor_default("b3r Mix Voice (b3r Mix Voice)", true), "as headphones");
     }
 
     #[test]
-    fn names_from_the_first_version_are_not_clear() {
+    fn names_from_older_versions_are_not_clear() {
         assert!(Cable::Stream.is_clear("b3r Mix Stream (3- b3r Mix Stream)"));
         assert!(!Cable::Stream.is_clear("b3r Mix Stream (3- Steam Streaming Microphone)"));
+        assert!(!Cable::Voice.is_clear("b3r Mix Discord (b3r Mix Discord)"));
     }
 
     #[test]

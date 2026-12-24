@@ -1,19 +1,20 @@
-//! Turns the five inputs into the three mixes, one 5 ms block at a time.
+//! Turns the inputs into the three mixes, one 2.5 ms block at a time.
 
 use crate::dsp::cleanup::CleanupChain;
 use crate::dsp::duck::{Ducker, VoiceDetector};
 use crate::dsp::limiter::Limiter;
 use crate::model::{
-    MicSource, Settings, CHANNELS, DISCORD, DISCORD_MIX, GAME, HEADPHONES, MIC, MIXES, MUSIC, STREAM,
+    InputSlot, MicSource, Settings, BROWSER, CHANNELS, DISCORD, GAME, HEADPHONES, INPUTS, MIC, MIXES, MUSIC,
+    STREAM, VOICE,
 };
 use crate::{peak, Frame, BLOCK};
 
-pub const INPUTS: usize = 5;
 pub type Block = [Frame; BLOCK];
 pub const SILENCE: Block = [[0.0; 2]; BLOCK];
 
-/// Blocks in which one mic fades into the other.
-const SWITCH_BLOCKS: f32 = 3.0;
+/// The most a volume or a switch between mics moves per block. All the way takes 10 ms,
+/// which doesn't click.
+const GLIDE: f32 = 0.25;
 
 /// The loudest sample of each thing in one block, where 1.0 is full scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -59,47 +60,52 @@ pub fn volume_gain(volume: u8) -> f32 {
 }
 
 impl Mixer {
-    /// `inputs` is in the order of [`crate::model::InputSlot::ALL`].
+    /// `inputs` is in the order of [`crate::model::InputSlot::ALL`]. `for_you` is only heard
+    /// in the headphones.
     pub fn process(
         &mut self,
         inputs: &[Block; INPUTS],
+        for_you: &Block,
         settings: &Settings,
         outputs: &mut [Block; MIXES],
     ) -> Levels {
         let mut levels = Levels { inputs: std::array::from_fn(|i| peak(&inputs[i])), ..Levels::default() };
 
         let mic = self.mic(&inputs[0], &inputs[1], settings);
-        let mic_heard = !settings.muted[MIC]
-            && (settings.live.mix[MIC][STREAM].on || settings.live.mix[MIC][DISCORD_MIX].on);
+        let mic_heard =
+            !settings.muted[MIC] && (settings.live.mix[MIC][STREAM].on || settings.live.mix[MIC][VOICE].on);
         let talking = self.voice.process(&mic) && mic_heard && settings.duck.on;
         let duck_from = self.duck_gain;
         self.duck_gain = self.ducker.next(talking, volume_gain(settings.duck.to));
         levels.ducked = self.ducker.is_low();
         levels.duck_gain = self.duck_gain;
 
-        let mut music = inputs[4];
+        let mut music = inputs[InputSlot::Music as usize];
         ramp(&mut music, duck_from, self.duck_gain);
 
         let channels: [&Block; CHANNELS] = {
             let mut c = [&SILENCE; CHANNELS];
             c[MIC] = &mic;
-            c[GAME] = &inputs[2];
-            c[DISCORD] = &inputs[3];
+            c[GAME] = &inputs[InputSlot::Game as usize];
+            c[DISCORD] = &inputs[InputSlot::Discord as usize];
             c[MUSIC] = &music;
+            c[BROWSER] = &inputs[InputSlot::Browser as usize];
             c
         };
         levels.channels = channels.map(|c| peak(c));
 
         for (m, out) in outputs.iter_mut().enumerate() {
-            *out = SILENCE;
+            *out = if m == HEADPHONES { *for_you } else { SILENCE };
             // Part of what you hear, but it gets to the headphones without b3r Mix.
             let mut straight = SILENCE;
             for (c, channel) in channels.iter().enumerate() {
                 let cell = settings.live.mix[c][m];
                 let target = if cell.on && !settings.muted[c] { volume_gain(cell.vol) } else { 0.0 };
-                let from = std::mem::replace(&mut self.gains[c][m], target);
+                let from = self.gains[c][m];
+                let gain = glide(from, target);
+                self.gains[c][m] = gain;
                 let to = if m == HEADPHONES && settings.plays_itself(c) { &mut straight } else { &mut *out };
-                add(to, channel, from, target);
+                add(to, channel, from, gain);
             }
             add(&mut straight, out, 1.0, 1.0);
             levels.mixes[m] = peak(&straight);
@@ -115,7 +121,7 @@ impl Mixer {
             MicSource::Backup => 1.0,
         };
         let from = self.source;
-        self.source += (target - from).clamp(-1.0 / SWITCH_BLOCKS, 1.0 / SWITCH_BLOCKS);
+        self.source = glide(from, target);
 
         let mut out = SILENCE;
         let sides = [
@@ -133,6 +139,11 @@ impl Mixer {
         }
         out
     }
+}
+
+/// Where a volume gets to within one block on its way to `target`.
+fn glide(from: f32, target: f32) -> f32 {
+    from + (target - from).clamp(-GLIDE, GLIDE)
 }
 
 fn step(from: f32, to: f32) -> impl Fn(usize) -> f32 {
@@ -162,7 +173,8 @@ fn add(out: &mut Block, input: &Block, from: f32, to: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Action, Cell, Duck, Input, InputSlot};
+    use crate::model::{Action, Cell, Duck, Input};
+    use crate::SAMPLE_RATE;
 
     /// Runs with a constant value on each input, which makes it easy to see what
     /// went where, and returns the end of the last block.
@@ -176,7 +188,7 @@ mod tests {
         let mut outputs = [SILENCE; MIXES];
         let mut levels = Levels::default();
         for _ in 0..blocks {
-            levels = mixer.process(&inputs, settings, &mut outputs);
+            levels = mixer.process(&inputs, &SILENCE, settings, &mut outputs);
         }
         (outputs.map(|o| o[BLOCK - 1][0]), levels)
     }
@@ -192,15 +204,15 @@ mod tests {
     #[test]
     fn each_mix_gets_only_what_is_switched_on() {
         let s = no_duck();
-        // Streaming: the mic goes to the stream and Discord, but not to you.
-        let (out, _) = run(&mut Mixer::default(), &s, [0.1, 0.0, 0.0, 0.0, 0.0], 5);
-        assert!(close(out[HEADPHONES], 0.0) && close(out[STREAM], 0.081) && close(out[DISCORD_MIX], 0.081));
+        // Streaming: the mic goes to the stream and to friends, but not to you.
+        let (out, _) = run(&mut Mixer::default(), &s, [0.1, 0.0, 0.0, 0.0, 0.0, 0.0], 5);
+        assert!(close(out[HEADPHONES], 0.0) && close(out[STREAM], 0.081) && close(out[VOICE], 0.081));
         // Friends never hear themselves.
-        let (out, _) = run(&mut Mixer::default(), &s, [0.0, 0.0, 0.0, 0.1, 0.0], 5);
-        assert!(close(out[HEADPHONES], 0.05625) && close(out[STREAM], 0.036) && close(out[DISCORD_MIX], 0.0));
+        let (out, _) = run(&mut Mixer::default(), &s, [0.0, 0.0, 0.0, 0.1, 0.0, 0.0], 5);
+        assert!(close(out[HEADPHONES], 0.05625) && close(out[STREAM], 0.036) && close(out[VOICE], 0.0));
         // Everything adds up.
         let (out, _) = run(&mut Mixer::default(), &s, [0.1; INPUTS], 5);
-        assert!(close(out[STREAM], 0.081 + 0.036 + 0.036 + 0.00625));
+        assert!(close(out[STREAM], 0.081 + 0.036 + 0.036 + 0.00625 + 0.036));
     }
 
     #[test]
@@ -208,7 +220,7 @@ mod tests {
         let mut s = no_duck();
         s.apply(Action::SetInput { slot: InputSlot::Game, input: Input::Others });
         s.apply(Action::SetCell { channel: GAME, output: HEADPHONES, cell: Cell { on: true, vol: 100 } });
-        let (out, levels) = run(&mut Mixer::default(), &s, [0.0, 0.0, 0.1, 0.1, 0.0], 5);
+        let (out, levels) = run(&mut Mixer::default(), &s, [0.0, 0.0, 0.1, 0.1, 0.0, 0.0], 5);
         assert!(close(out[HEADPHONES], 0.05625), "only Discord, which isn't an app here");
         assert!(close(levels.mixes[HEADPHONES], 0.15625), "but the meter shows all you hear");
         assert!(close(out[STREAM], 0.036 + 0.036));
@@ -218,7 +230,7 @@ mod tests {
     fn mute_silences_a_channel_everywhere() {
         let mut s = no_duck();
         s.apply(Action::ToggleMute { channel: GAME });
-        let (out, levels) = run(&mut Mixer::default(), &s, [0.0, 0.0, 0.5, 0.0, 0.0], 5);
+        let (out, levels) = run(&mut Mixer::default(), &s, [0.0, 0.0, 0.5, 0.0, 0.0, 0.0], 5);
         assert_eq!(out, [0.0; MIXES]);
         assert_eq!(levels.channels[GAME], 0.5, "its own meter still moves");
     }
@@ -228,9 +240,10 @@ mod tests {
         let mut s = no_duck();
         s.live.clean.backup.noise.on = false;
         let mut mixer = Mixer::default();
-        run(&mut mixer, &s, [0.5, 0.1, 0.0, 0.0, 0.0], 5);
+        run(&mut mixer, &s, [0.5, 0.1, 0.0, 0.0, 0.0, 0.0], 5);
+        assert_eq!(mixer.source, 0.0);
         s.apply(Action::SetSource { source: MicSource::Backup });
-        let (out, _) = run(&mut mixer, &s, [0.5, 0.1, 0.0, 0.0, 0.0], 5);
+        let (out, _) = run(&mut mixer, &s, [0.5, 0.1, 0.0, 0.0, 0.0, 0.0], 5);
         assert!(close(out[STREAM], 0.081));
     }
 
@@ -239,7 +252,7 @@ mod tests {
         let s = Settings::default();
         let mut mixer = Mixer::default();
         let mut inputs = [SILENCE; INPUTS];
-        inputs[4] = [[0.4, 0.4]; BLOCK];
+        inputs[InputSlot::Music as usize] = [[0.4, 0.4]; BLOCK];
         let mut outputs = [SILENCE; MIXES];
         let mut hear = |mixer: &mut Mixer, voice: f32, blocks: usize, s: &Settings| {
             for (n, frame) in inputs[0].iter_mut().enumerate() {
@@ -247,21 +260,22 @@ mod tests {
             }
             let mut levels = Levels::default();
             for _ in 0..blocks {
-                levels = mixer.process(&inputs, s, &mut outputs);
+                levels = mixer.process(&inputs, &SILENCE, s, &mut outputs);
             }
             (outputs[HEADPHONES][BLOCK - 1][0], levels.ducked)
         };
+        let a_second = SAMPLE_RATE as usize / BLOCK;
         let normal = 0.4 * volume_gain(45);
-        assert_eq!(hear(&mut mixer, 0.0, 50, &s), (normal, false));
-        let (talking, ducked) = hear(&mut mixer, 0.3, 50, &s);
+        assert_eq!(hear(&mut mixer, 0.0, a_second / 4, &s), (normal, false));
+        let (talking, ducked) = hear(&mut mixer, 0.3, a_second / 4, &s);
         assert!(ducked && close(talking, normal * volume_gain(35)));
-        let (after, ducked) = hear(&mut mixer, 0.0, 400, &s);
+        let (after, ducked) = hear(&mut mixer, 0.0, 2 * a_second, &s);
         assert!(!ducked && close(after, normal));
 
         // Nobody hears a muted mic, so the music stays up.
         let mut muted = s.clone();
         muted.apply(Action::ToggleMute { channel: MIC });
-        assert!(!hear(&mut mixer, 0.3, 200, &muted).1);
+        assert!(!hear(&mut mixer, 0.3, a_second, &muted).1);
     }
 
     #[test]
@@ -270,7 +284,7 @@ mod tests {
         for channel in 0..CHANNELS {
             s.apply(Action::SetCell { channel, output: STREAM, cell: Cell { on: true, vol: 100 } });
         }
-        let (out, levels) = run(&mut Mixer::default(), &s, [0.7; INPUTS], 20);
+        let (out, levels) = run(&mut Mixer::default(), &s, [0.7; INPUTS], 40);
         assert!(levels.mixes[STREAM] > 2.5);
         assert!(out[STREAM] <= 0.981);
     }
@@ -279,13 +293,25 @@ mod tests {
     fn volume_changes_glide() {
         let mut s = no_duck();
         let mut mixer = Mixer::default();
-        run(&mut mixer, &s, [0.0, 0.0, 0.5, 0.0, 0.0], 5);
+        run(&mut mixer, &s, [0.0, 0.0, 0.5, 0.0, 0.0, 0.0], 5);
         s.apply(Action::SetCell { channel: GAME, output: HEADPHONES, cell: Cell { on: false, vol: 80 } });
-        let inputs = [0.0, 0.0, 0.5, 0.0, 0.0].map(|v| [[v, v]; BLOCK]);
+        let inputs = [0.0, 0.0, 0.5, 0.0, 0.0, 0.0].map(|v| [[v, v]; BLOCK]);
         let mut outputs = [SILENCE; MIXES];
-        mixer.process(&inputs, &s, &mut outputs);
-        let jump = outputs[HEADPHONES].windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
-        assert!(jump < 0.002, "jumped by {jump}");
-        assert_eq!(outputs[HEADPHONES][BLOCK - 1][0], 0.0);
+        let mut heard = Vec::new();
+        for _ in 0..4 {
+            mixer.process(&inputs, &SILENCE, &s, &mut outputs);
+            heard.extend(outputs[HEADPHONES]);
+        }
+        let jump = heard.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.0015, "jumped by {jump}");
+        assert_eq!(heard[4 * BLOCK - 1][0], 0.0);
+    }
+
+    #[test]
+    fn a_test_is_only_heard_in_the_headphones() {
+        let mut outputs = [SILENCE; MIXES];
+        let recording = [[0.3; 2]; BLOCK];
+        Mixer::default().process(&[SILENCE; INPUTS], &recording, &no_duck(), &mut outputs);
+        assert_eq!(outputs, [recording, SILENCE, SILENCE]);
     }
 }

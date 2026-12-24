@@ -28,6 +28,12 @@
   <button id="use-backup">Use backup mic</button>
 </div>
 
+<div class="notice" id="notice" role="status" hidden>
+  <span id="notice-text"></span>
+  <button class="fix" id="notice-fix"></button>
+  <button id="notice-ignore"></button>
+</div>
+
 <section class="mixer" id="mixer" aria-label="Mixer">
   <div class="row heads" id="heads">
     <p class="corner">Each block sends one sound to one place. Click to turn it on or off.</p>
@@ -72,6 +78,8 @@
 
 <footer class="devices-bar" id="devices-bar">
   <span id="devices-text" role="status"></span>
+  <button class="quiet" id="open-updates"></button>
+  <button id="open-guide">Setup guide</button>
   <button id="open-setup">Sound setup</button>
 </footer>
 </main>
@@ -82,12 +90,60 @@
   <div id="tuner-sliders"></div>
 </div>
 
+<div class="tuner" id="trial" popover>
+  <h3 id="trial-title"></h3>
+  <p class="note" id="trial-text" role="status"></p>
+  <div id="trial-progress"></div>
+  <button id="trial-button"></button>
+</div>
+
 <dialog id="setup" aria-labelledby="setup-title">
-  <div class="setup-head">
+  <div class="dialog-head">
     <h2 id="setup-title">Sound setup</h2>
     <button id="close-setup">Done</button>
   </div>
-  <div id="setup-body"></div>
+  <div class="dialog-body" id="setup-body"></div>
+</dialog>
+
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="dialog-head">
+    <h2 id="guide-title">Setup guide</h2>
+    <button id="close-guide">Done</button>
+  </div>
+  <p class="note">This is what to choose in each app. While an app is open, b3r Mix also checks what it uses.</p>
+  <div id="guide-body"></div>
+</dialog>
+
+<dialog id="updates" aria-labelledby="updates-title">
+  <div class="dialog-head">
+    <h2 id="updates-title">Updates</h2>
+    <button id="close-updates">Done</button>
+  </div>
+  <p id="updates-text" role="status"></p>
+  <div id="has-key">
+    <p class="note">b3r Mix looks for new versions when it starts and every 6 hours. It never installs one without asking.</p>
+    <div class="actions">
+      <button class="main" id="update-now">Update now</button>
+      <button id="look-now">Look now</button>
+      <button id="forget-key">Remove the key</button>
+    </div>
+  </div>
+  <div id="key-steps">
+    <ol>
+      <li>Open GitHub’s page for a new key. Most of it is filled in already. <button class="main" id="open-key-page">Open GitHub</button></li>
+      <li>Under “Repository access”, choose “Only select repositories” and pick “b3r-mix”.</li>
+      <li>Press “Generate token” at the bottom, then copy the key that GitHub shows you.</li>
+      <li>
+        <form id="key-form">
+          <label for="key">Paste the key here.</label>
+          <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" required>
+          <button class="main" id="use-key">Use this key</button>
+        </form>
+      </li>
+    </ol>
+    <p class="note">The key can only read the builds of b3r Mix. Windows keeps it on this PC, and you can delete it on GitHub at any time.</p>
+  </div>
+  <p class="problem" id="updates-problem" role="alert"></p>
 </dialog>
 </body>
 </html>

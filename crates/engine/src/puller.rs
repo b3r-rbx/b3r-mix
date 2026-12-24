@@ -12,11 +12,18 @@ use crate::{Frame, SAMPLE_RATE};
 use std::sync::Arc;
 
 const MS: usize = SAMPLE_RATE as usize / 1000;
-/// Spare sound kept after each read, to cover threads waking up late.
-const START_MARGIN: usize = 3 * MS;
+/// Spare sound kept after each read, to cover threads waking up late. More than one block
+/// of the mixer, which can just miss its turn.
+const START_MARGIN: usize = 4 * MS;
 const MAX_MARGIN: usize = 24 * MS;
-/// Added each time the spare sound turned out to be too little.
-const MARGIN_STEP: usize = 3 * MS;
+/// Added on top of how late the sound was when it was too little.
+const MARGIN_STEP: usize = MS;
+/// Devices often deliver in fits and starts at first. That says nothing about later.
+const WARM_UP: usize = SAMPLE_RATE as usize;
+/// How many quarter seconds it takes until less spare sound is tried again. Doubles each
+/// time that it was too little.
+const FIRST_PATIENCE: usize = 4 * 60;
+const MOST_PATIENCE: usize = 32 * FIRST_PATIENCE;
 /// Windows devices usually deliver and ask for this much at a time.
 const PACKET: usize = 10 * MS;
 /// More than this over the margin is dropped at once instead of worked off.
@@ -25,17 +32,30 @@ const TOO_MUCH: usize = 60 * MS;
 /// After longer gaps, the app or cable had just stopped playing.
 const HICCUP: usize = 100 * MS;
 const MAX_SPEED_CHANGE: f64 = 0.005;
+/// Clocks don't differ by more than this.
+const MAX_DRIFT: f64 = 0.002;
 /// Seconds in which most of a difference is worked off.
 const SETTLE_SECONDS: f64 = 4.0;
+/// A bigger difference has another reason than the clocks.
+const DRIFTED: f64 = 0.005;
 const WINDOW: usize = SAMPLE_RATE as usize / 4;
 const FADE: f32 = 1.0 / (4 * MS) as f32;
 
 pub struct Puller {
     ring: Arc<Ring>,
+    /// Taken out of the queue already, and used next.
     input: Vec<Frame>,
     offset: f64,
     speed: f64,
+    /// How much faster than this one the clock of the other side runs.
+    drift: f64,
     margin: usize,
+    /// Quarter seconds without trouble, and how many of them it takes.
+    calm: usize,
+    patience: usize,
+    warm_up: usize,
+    /// How late the sound was that is missing now.
+    late: usize,
     running: bool,
     fade: f32,
     last: Frame,
@@ -44,6 +64,8 @@ pub struct Puller {
     window_min: usize,
     /// Frames to leave out, as soon as the sound has faded down for it.
     skip: usize,
+    /// What the device had after it was fed the last time.
+    fed: usize,
 }
 
 impl Puller {
@@ -53,7 +75,12 @@ impl Puller {
             input: Vec::with_capacity(4096),
             offset: 0.0,
             speed: 1.0,
+            drift: 0.0,
             margin: START_MARGIN,
+            calm: 0,
+            patience: FIRST_PATIENCE,
+            warm_up: 0,
+            late: 0,
             running: false,
             fade: 0.0,
             last: [0.0; 2],
@@ -61,7 +88,38 @@ impl Puller {
             window_left: WINDOW,
             window_min: usize::MAX,
             skip: 0,
+            fed: 0,
         }
+    }
+
+    /// Hands over everything there is to a device that takes `step` frames at a time, still
+    /// has `left` and has room for `room` more. That way, one bit of spare sound covers this
+    /// queue and the one of the device.
+    pub fn feed(&mut self, out: &mut Vec<Frame>, left: usize, step: usize, room: usize) {
+        out.clear();
+        self.ring.pop_into(&mut self.input, usize::MAX);
+        // Devices take whole steps. If nothing is left of a part of one, there was too little.
+        self.late = if left == 0 { self.fed.next_multiple_of(step) - self.fed } else { 0 };
+        if !self.running || self.late > 0 {
+            if self.running {
+                self.learn();
+            } else {
+                self.warm_up = WARM_UP;
+            }
+            self.begin();
+            let waiting = left + self.input.len();
+            let enough = step + self.margin + TAPS;
+            self.input.drain(..waiting.saturating_sub(enough).min(self.input.len()));
+            out.resize(enough.saturating_sub(waiting).min(room), [0.0; 2]);
+        }
+        let mut at = 0;
+        while out.len() < room {
+            let Some(frame) = self.next(&mut at) else { break };
+            out.push(frame);
+        }
+        self.input.drain(..at);
+        self.fed = left + out.len();
+        self.go_on(out.len(), (self.fed + self.input.len()).saturating_sub(step + TAPS));
     }
 
     /// Fills `out`, with silence when there is nothing to play.
@@ -78,28 +136,43 @@ impl Puller {
 
         let mut at = 0;
         for i in 0..out.len() {
-            if at + TAPS > self.input.len() {
+            let Some(frame) = self.next(&mut at) else {
+                self.late = out.len() - i;
                 self.stop();
                 self.fade_away(&mut out[i..]);
                 return;
-            }
-            let frame = interpolate(&self.input[at..], self.offset);
-            let step = if self.skip > 0 { -FADE } else { FADE };
-            self.fade = (self.fade + step).clamp(0.0, 1.0);
-            self.last = frame.map(|s| s * self.fade);
-            out[i] = self.last;
-            self.offset += self.speed;
-            let whole = self.offset as usize;
-            self.offset -= whole as f64;
-            at += whole;
+            };
+            out[i] = frame;
         }
         self.input.drain(..at);
+        self.go_on(out.len(), self.ring.len());
+    }
+
+    /// The next frame of the sound, if there is enough input for it after `at`.
+    fn next(&mut self, at: &mut usize) -> Option<Frame> {
+        let input = self.input.get(*at..*at + TAPS)?;
+        let step = if self.skip > 0 { -FADE } else { FADE };
+        self.fade = (self.fade + step).clamp(0.0, 1.0);
+        self.last = interpolate(input, self.offset).map(|s| s * self.fade);
+        self.offset += self.speed;
+        let whole = self.offset as usize;
+        self.offset -= whole as f64;
+        *at += whole;
+        Some(self.last)
+    }
+
+    /// After every part of the sound, with `spare` left.
+    fn go_on(&mut self, pulled: usize, spare: usize) {
+        self.warm_up = self.warm_up.saturating_sub(pulled);
         if self.skip > 0 && self.fade == 0.0 {
-            self.ring.discard(self.skip);
+            let here = self.skip.min(self.input.len());
+            self.input.drain(..here);
+            self.ring.discard(self.skip - here);
             self.skip = 0;
             self.restart_window();
+        } else {
+            self.steer(pulled, spare);
         }
-        self.steer(out.len());
     }
 
     fn try_start(&mut self, wanted: usize) -> bool {
@@ -107,27 +180,45 @@ impl Puller {
         // Reading and refilling happen in steps, and the bigger step has to fit.
         let enough = wanted.max(PACKET) + self.margin + TAPS;
         if waiting < enough {
+            if waiting == 0 {
+                self.late = self.late.saturating_add(wanted);
+            }
             return false;
         }
-        if self.silent_for < HICCUP {
-            self.margin = (self.margin + MARGIN_STEP).min(MAX_MARGIN);
+        if self.silent_for >= HICCUP {
+            self.warm_up = WARM_UP;
+        } else {
+            self.learn();
         }
         self.ring.discard(waiting - enough);
+        self.input.clear();
+        self.begin();
+        true
+    }
+
+    /// Keeps more spare sound from now on, because it was too little.
+    fn learn(&mut self) {
+        if self.warm_up == 0 {
+            self.margin = (self.margin + self.late + MARGIN_STEP).min(MAX_MARGIN);
+            self.patience = (self.patience * 2).min(MOST_PATIENCE);
+            self.calm = 0;
+        }
+    }
+
+    fn begin(&mut self) {
         self.running = true;
         self.silent_for = 0;
-        self.speed = 1.0;
+        self.speed = 1.0 + self.drift;
         self.offset = 0.0;
-        self.input.clear();
+        self.fade = 0.0;
+        self.skip = 0;
         self.restart_window();
-        true
     }
 
     fn stop(&mut self) {
         self.running = false;
         self.silent_for = 0;
         self.input.clear();
-        self.fade = 0.0;
-        self.skip = 0;
     }
 
     /// Ends on a short slope, because stopping dead would click.
@@ -138,21 +229,32 @@ impl Puller {
         }
     }
 
-    fn steer(&mut self, pulled: usize) {
-        self.window_min = self.window_min.min(self.ring.len());
+    fn steer(&mut self, pulled: usize, spare: usize) {
+        self.window_min = self.window_min.min(spare);
         self.window_left = self.window_left.saturating_sub(pulled);
         if self.window_left > 0 {
             return;
         }
         let spare = self.window_min;
         self.restart_window();
+        self.calm += 1;
+        if self.calm > self.patience && self.margin > START_MARGIN {
+            // Slowly enough to notice early that it was needed.
+            self.calm = self.patience - self.patience / 8;
+            self.margin = (self.margin - MS / 2).max(START_MARGIN);
+        }
         if spare > self.margin + TOO_MUCH {
             self.skip = spare - self.margin;
-            self.speed = 1.0;
+            self.speed = 1.0 + self.drift;
             return;
         }
-        let excess = spare as f64 - self.margin as f64;
-        let change = excess / (SAMPLE_RATE as f64 * SETTLE_SECONDS);
+        let second = SAMPLE_RATE as f64;
+        let excess = (spare as f64 - self.margin as f64) / second;
+        if excess.abs() < DRIFTED {
+            let more = excess * (WINDOW as f64 / second) / (2.0 * SETTLE_SECONDS).powi(2);
+            self.drift = (self.drift + more).clamp(-MAX_DRIFT, MAX_DRIFT);
+        }
+        let change = self.drift + excess / SETTLE_SECONDS;
         let target = 1.0 + change.clamp(-MAX_SPEED_CHANGE, MAX_SPEED_CHANGE);
         self.speed += (target - self.speed) * 0.5;
     }
@@ -172,9 +274,10 @@ impl Puller {
 mod tests {
     use super::*;
     use crate::BLOCK;
+    use std::collections::VecDeque;
 
     /// Feeds a sine from a device whose clock is off by `drift`, delivering 10 ms
-    /// at a time, and returns everything that was pulled in 5 ms steps.
+    /// at a time, and returns everything that was pulled in blocks.
     fn run(drift: f64, seconds: usize) -> (Vec<Frame>, usize) {
         let ring = Arc::new(Ring::default());
         let mut puller = Puller::new(ring.clone());
@@ -239,33 +342,129 @@ mod tests {
         ring.push(&[[0.1, 0.1]; 1440]);
         puller.pull(&mut out);
         ring.push(&[[0.1, 0.1]; 20_000]);
-        for _ in 0..200 {
+        for _ in 0..SAMPLE_RATE as usize / BLOCK {
             ring.push(&[[0.1, 0.1]; BLOCK]);
             puller.pull(&mut out);
         }
         assert!(ring.len() < 20 * MS, "{} frames still waiting", ring.len());
     }
 
+    /// Delivers 10 ms at a time, each of them as many ms late as `late` says, and returns
+    /// how much of the sound was missing and how much was left over in the end.
+    fn deliver(
+        puller: &mut Puller,
+        ring: &Ring,
+        from: usize,
+        to: usize,
+        late: impl Fn(usize) -> usize,
+    ) -> usize {
+        let mut out = [[0.0; 2]; BLOCK];
+        let mut missing = 0;
+        let mut due: Vec<usize> = (from..to).step_by(10).map(|ms| (ms + late(ms)) * MS).collect();
+        due.reverse();
+        for now in (from * MS..to * MS).step_by(BLOCK) {
+            while due.last().is_some_and(|due| *due <= now) {
+                due.pop();
+                ring.push(&[[0.5; 2]; PACKET]);
+            }
+            puller.pull(&mut out);
+            missing += out.iter().filter(|f| f[0] < 0.4).count();
+        }
+        missing
+    }
+
+    /// Plays a sine on a device that takes 10 ms at a time, usually once in every step.
+    /// Returns what could be heard, and how much waits in the device in the end.
+    fn play(drift: f64, steps: usize, takes: impl Fn(usize) -> usize) -> (Vec<Frame>, usize) {
+        let ring = Arc::new(Ring::default());
+        let mut puller = Puller::new(ring.clone());
+        let pitch = 2.0 * std::f64::consts::PI * 1000.0 / SAMPLE_RATE as f64;
+        let made = |step: usize| ((step * PACKET) as f64 * (1.0 + drift)) as usize / BLOCK * BLOCK;
+        let sine = |n: usize| [(n as f64 * pitch).sin() as f32 * 0.5; 2];
+        let (mut device, mut heard, mut more) = (VecDeque::new(), Vec::new(), Vec::new());
+        for step in 0..steps {
+            ring.push(&(made(step)..made(step + 1)).map(sine).collect::<Vec<Frame>>());
+            for _ in 0..takes(step) * PACKET {
+                heard.push(device.pop_front().unwrap_or([0.0; 2]));
+            }
+            if takes(step) > 0 {
+                puller.feed(&mut more, device.len(), PACKET, 50 * MS - device.len());
+                device.extend(&more);
+            }
+        }
+        (heard, device.len())
+    }
+
+    #[test]
+    fn a_device_never_waits_and_neither_does_the_sound() {
+        for drift in [0.0, 0.0001, -0.0001, 0.0005, -0.0005] {
+            let (heard, waiting) = play(drift, 6000, |_| 1);
+            let steady = &heard[SAMPLE_RATE as usize..];
+            assert!(roughest(steady) < 0.07, "click at drift {drift}: {}", roughest(steady));
+            assert!(waiting < 17 * MS, "{waiting} frames wait in the device at drift {drift}");
+        }
+    }
+
+    #[test]
+    fn a_device_that_takes_two_steps_at_once_only_runs_dry_once() {
+        // Every two seconds it's late, and catches up.
+        let takes = |step: usize| match step % 200 {
+            150 => 0,
+            151 => 2,
+            _ => 1,
+        };
+        let (heard, waiting) = play(0.0, 3000, takes);
+        let clicks = |part: &[Frame]| part.windows(2).filter(|w| (w[1][0] - w[0][0]).abs() > 0.07).count();
+        let (start, later) = heard.split_at(5 * SAMPLE_RATE as usize);
+        assert!(clicks(start) > 0, "a surprise at first");
+        assert_eq!(clicks(later), 0);
+        assert!(waiting < 26 * MS, "{waiting} frames wait in the device");
+    }
+
+    #[test]
+    fn a_rough_start_does_not_add_delay() {
+        let ring = Arc::new(Ring::default());
+        let mut puller = Puller::new(ring.clone());
+        let start = deliver(&mut puller, &ring, 0, 800, |ms| if ms % 20 == 0 { 17 } else { 7 });
+        assert!(start > 20 * MS, "that is rough");
+        assert!(deliver(&mut puller, &ring, 800, 15_000, |_| 0) < 20 * MS);
+        assert_eq!(puller.margin, START_MARGIN);
+        assert!(ring.len() < 13 * MS, "{} frames wait", ring.len());
+    }
+
+    #[test]
+    fn learns_from_a_late_packet_and_forgets_it_in_the_end() {
+        let ring = Arc::new(Ring::default());
+        let mut puller = Puller::new(ring.clone());
+        let sometimes = |ms: usize| if ms % 20_000 == 10_000 { 8 } else { 0 };
+        deliver(&mut puller, &ring, 0, 5_000, |_| 0);
+        assert!(deliver(&mut puller, &ring, 5_000, 20_000, sometimes) > 0, "too late for the start");
+        assert_eq!(deliver(&mut puller, &ring, 20_000, 100_000, sometimes), 0, "known by now");
+        assert_eq!(deliver(&mut puller, &ring, 100_000, 400_000, |_| 0), 0);
+        assert_eq!(puller.margin, START_MARGIN);
+        assert!(ring.len() < 13 * MS, "{} frames wait", ring.len());
+    }
+
     #[test]
     fn keeps_the_wait_short_from_the_start() {
-        for (packet, pull) in [(480, 240), (240, 480)] {
+        for (packet, pull) in [(480, BLOCK), (BLOCK, 480)] {
             let ring = Arc::new(Ring::default());
             let mut puller = Puller::new(ring.clone());
             let mut out = vec![[0.0; 2]; pull];
             let (mut most, mut silent) = (0, 0);
-            for n in 0..48_000 / 240 {
-                if n * 240 % packet == 0 {
+            for n in 0..48_000 / BLOCK {
+                if n * BLOCK % packet == 0 {
                     ring.push(&vec![[0.5, 0.5]; packet]);
                 }
-                if n * 240 % pull == 0 {
+                if n * BLOCK % pull == 0 {
                     puller.pull(&mut out);
-                    if n > 10 {
+                    if n > 20 {
                         most = most.max(ring.len());
                         silent += out.iter().filter(|f| f[0] < 0.4).count();
                     }
                 }
             }
-            assert!(most <= 9 * MS, "{most} frames wait after a read");
+            assert!(most <= 12 * MS, "{most} frames wait after a read");
             assert_eq!(silent, 0);
         }
     }

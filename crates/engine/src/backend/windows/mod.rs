@@ -13,8 +13,8 @@ use crate::{Frame, SAMPLE_RATE};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use wasapi::{
-    AudioClient, Device, DeviceEnumerator, DeviceState, Direction, SampleType, StreamMode, WasapiError,
-    WaveFormat,
+    AudioClient, Device, DeviceEnumerator, DeviceState, Direction, SampleType, SessionState, StreamMode,
+    WasapiError, WaveFormat,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -28,10 +28,8 @@ const MS: i64 = 10_000;
 /// Room for a late thread. Sound is read as soon as it arrives, so a bigger buffer
 /// here adds no delay.
 const CAPTURE_BUFFER: i64 = 100 * MS;
-const RENDER_BUFFER: i64 = 30 * MS;
-/// Sound kept ready for the device on top of what it takes at once. Everything
-/// beyond this would only be delay.
-const RENDER_SPARE: usize = SAMPLE_RATE as usize * 5 / 1000;
+/// The puller decides how much of it is used.
+const RENDER_BUFFER: i64 = 50 * MS;
 /// How often a waiting thread looks up to see whether it should stop.
 const WAIT_MS: u32 = 100;
 /// How long before the time stamp of a packet of an app's sound Windows gave it its
@@ -96,7 +94,7 @@ pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
     let client = match input {
         Input::Recording(device) => find_device(device, Direction::Capture)?.get_iaudioclient()?,
         Input::Playback(device) => find_device(device, Direction::Render)?.get_iaudioclient()?,
-        Input::None | Input::App { .. } | Input::Others => return Ok(()),
+        Input::None | Input::App { .. } | Input::Browsers | Input::Others => return Ok(()),
     };
     read(client, run, |frames, _| ring.push(frames))
 }
@@ -177,30 +175,17 @@ pub fn render(device: &DeviceRef, puller: &mut Puller, run: &Run) -> Result<(), 
     let (period, _) = client.get_device_period()?;
     let period = (period * SAMPLE_RATE as i64 / (1000 * MS)) as usize;
     let size = client.get_buffer_size()? as usize;
-    let mut ready = (period + RENDER_SPARE).min(size);
 
     let mut frames: Vec<Frame> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
-    let mut fill = |silent: bool| -> Result<(), Failure> {
+    let mut fill = || -> Result<(), Failure> {
         let left = client.get_current_padding()? as usize;
-        if left == 0 && !silent {
-            // It ran dry before this thread woke up, so keep more ready from now on.
-            ready = (ready + RENDER_SPARE / 2).min(size);
-        }
-        let space = ready.saturating_sub(left);
-        if space == 0 {
-            return Ok(());
-        }
-        frames.clear();
-        frames.resize(space, [0.0; 2]);
-        if !silent {
-            puller.pull(&mut frames);
-        }
+        puller.feed(&mut frames, left, period, size.saturating_sub(left));
         bytes.clear();
         bytes.extend(frames.iter().flatten().flat_map(|s| s.to_le_bytes()));
         Ok(writer.write_to_device(&bytes, None)?)
     };
-    fill(true)?;
+    fill()?;
     client.start_stream()?;
     (run.started)();
 
@@ -212,7 +197,7 @@ pub fn render(device: &DeviceRef, puller: &mut Puller, run: &Run) -> Result<(), 
             // A running output always asks for more, so this one has gone away.
             return Err(Failure::Missing);
         }
-        fill(false)?;
+        fill()?;
     }
     let _ = client.stop_stream();
     Ok(())
@@ -248,18 +233,18 @@ fn read_devices() -> Result<DeviceList, WasapiError> {
             let (Ok(id), Ok(name)) = (device.get_id(), device.get_friendlyname()) else {
                 continue;
             };
-            if direction == Direction::Render {
-                for pid in playing_processes(&device) {
-                    let Some(process) = processes.iter().find(|p| p.pid == pid) else { continue };
-                    if pid == own {
-                        continue;
-                    }
-                    let known = apps.iter_mut().find(|a| a.exe.eq_ignore_ascii_case(&process.exe));
-                    match known {
-                        Some(app) if app.plays_on.contains(&id) => {}
-                        Some(app) => app.plays_on.push(id.clone()),
-                        None => apps.push(AppInfo { exe: process.exe.clone(), plays_on: vec![id.clone()] }),
-                    }
+            for pid in users(&device, direction == Direction::Capture) {
+                let Some(process) = processes.iter().find(|p| p.pid == pid && pid != own) else { continue };
+                let known = apps.iter().position(|a| a.exe.eq_ignore_ascii_case(&process.exe));
+                let known = known.unwrap_or_else(|| {
+                    apps.push(AppInfo { exe: process.exe.clone(), ..AppInfo::default() });
+                    apps.len() - 1
+                });
+                let app = &mut apps[known];
+                let used =
+                    if direction == Direction::Render { &mut app.plays_on } else { &mut app.listens_to };
+                if !used.contains(&id) {
+                    used.push(id.clone());
                 }
             }
             found.push(DeviceInfo { is_default: default.as_ref() == Some(&id), id, name });
@@ -273,14 +258,20 @@ fn read_devices() -> Result<DeviceList, WasapiError> {
     Ok(DeviceList { recording, playback, apps })
 }
 
-/// Every process with a volume slider on this device.
-fn playing_processes(device: &Device) -> HashSet<u32> {
+/// Every process that has sound open on this device, or uses it at this moment.
+fn users(device: &Device, only_now: bool) -> HashSet<u32> {
     let mut found = HashSet::new();
     let Ok(sessions) = device.get_iaudiosessionmanager().and_then(|m| m.get_audiosessionenumerator()) else {
         return found;
     };
     for index in 0..sessions.get_count().unwrap_or(0) {
-        if let Ok(pid) = sessions.get_session(index).and_then(|s| s.get_process_id()) {
+        let Ok(session) = sessions.get_session(index) else { continue };
+        match session.get_state() {
+            Ok(SessionState::Active) => {}
+            Ok(SessionState::Inactive) if !only_now => {}
+            _ => continue,
+        }
+        if let Ok(pid) = session.get_process_id() {
             found.insert(pid);
         }
     }

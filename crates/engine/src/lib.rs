@@ -1,4 +1,4 @@
-//! The audio side of b3r Mix: four channels mixed into three separate outputs.
+//! The audio side of b3r Mix: five channels mixed into three separate outputs.
 //!
 //! [`model`] holds everything the person can change, [`mixer`] turns sound and
 //! settings into the three mixes, and [`engine`] runs it live on real devices.
@@ -7,13 +7,16 @@ pub mod apps;
 pub mod cables;
 pub mod dsp;
 pub mod engine;
+pub mod guide;
 pub mod level;
 mod listeners;
 pub mod mixer;
 pub mod model;
+pub mod programs;
 pub mod puller;
 pub mod ring;
 pub mod setup;
+pub mod trial;
 
 pub mod backend;
 
@@ -21,8 +24,8 @@ pub mod backend;
 /// whatever each device uses.
 pub const SAMPLE_RATE: u32 = 48_000;
 
-/// Frames mixed per step: 5 ms.
-pub const BLOCK: usize = 240;
+/// Frames mixed per step: 2.5 ms.
+pub const BLOCK: usize = 120;
 
 /// One stereo sample.
 pub type Frame = [f32; 2];

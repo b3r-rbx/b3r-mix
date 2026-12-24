@@ -6,14 +6,16 @@ const CHANNELS = [
   { name: 'Game', color: '#5fd6d0', source: 'Your game', icon: 'M7 7h10a4 4 0 0 1 4 4.5l-.6 4a2.4 2.4 0 0 1-4.4 1L14.5 14h-5L8 16.5a2.4 2.4 0 0 1-4.4-1l-.6-4A4 4 0 0 1 7 7zM8.5 9.3v2.8M7.1 10.7h2.8M15.5 10h.01M17 11.5h.01' },
   { name: 'Discord', color: '#aab6ff', source: 'Your friends', icon: 'M4 5h16v11h-9l-5 4v-4H4zM8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01' },
   { name: 'Music', color: '#ffd166', source: 'Music player', icon: 'M9 17.5V6l10-2v11.5M9 17.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 15.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z' },
+  { name: 'Browser', color: '#f3a6da', source: 'Your browser', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.5 12h17M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9c-2.4-2.5-3.6-5.5-3.6-9s1.2-6.5 3.6-9z' },
 ];
 const [MIC, , DISCORD, MUSIC] = CHANNELS.keys();
 
 const OUTPUTS = [
   { slot: 'headphones', name: 'Your headphones', short: 'Headphones', who: 'what you hear', hint: 'Where you listen' },
-  { slot: 'stream', name: 'Stream', short: 'Stream', who: 'what viewers hear in OBS', hint: 'Goes to OBS' },
-  { slot: 'discord', name: 'Discord', short: 'Discord', who: 'what friends hear', hint: 'Goes to Discord as your mic' },
+  { slot: 'stream', name: 'Stream', short: 'Stream', who: 'what viewers hear', hint: 'Goes to OBS' },
+  { slot: 'voice', name: 'Voice chat', short: 'Voice chat', who: 'what friends hear', hint: 'Goes to Discord and Roblox as your mic' },
 ];
+const [HEADPHONES, , VOICE] = OUTPUTS.keys();
 
 // In the order the engine reports them.
 const INPUTS = [
@@ -22,6 +24,7 @@ const INPUTS = [
   { slot: 'game', name: 'Game', hint: 'One game, or everything else that plays' },
   { slot: 'discord', name: 'Discord', hint: 'The Discord app' },
   { slot: 'music', name: 'Music', hint: 'Your music app' },
+  { slot: 'browser', name: 'Browser', hint: 'Chrome, Edge, Firefox and others' },
 ];
 /** The input that feeds each channel. The mic has two. */
 const inputOf = (channel, view) => (channel === MIC ? (view.settings.source === 'backup' ? 1 : 0) : channel + 1);
@@ -37,6 +40,12 @@ const CLEANERS = [
   { id: 'gate', name: 'Gate', note: 'Keeps your mic silent until you are loud enough.', sliders: [
     { key: 'thresholdDb', label: 'Opens at', min: -70, max: -10, unit: ' dB' },
     { key: 'releaseMs', label: 'Closes over', min: 50, max: 1000, step: 50, unit: ' ms' },
+  ] },
+  { id: 'eq', name: 'EQ', note: 'Changes how deep and how bright you sound.', sliders: [
+    { key: 'lowCutHz', label: 'Remove rumble below', min: 0, max: 200, step: 10, unit: ' Hz', off: 'Off' },
+    { key: 'bassDb', label: 'Bass', min: -12, max: 12, unit: ' dB', signed: true },
+    { key: 'middleDb', label: 'Middle', min: -12, max: 12, unit: ' dB', signed: true },
+    { key: 'trebleDb', label: 'Treble', min: -12, max: 12, unit: ' dB', signed: true },
   ] },
   { id: 'comp', name: 'Compressor', note: 'Evens out loud and quiet speech.', sliders: [
     { key: 'amount', label: 'Evenness', min: 0, max: 100, unit: '%' },
@@ -90,8 +99,9 @@ function slider({ min = 0, max = 100, step = 1, label, oninput }) {
 }
 
 let view;
-let heard = { inputs: [0, 0, 0, 0, 0], channels: [0, 0, 0, 0], mixes: [0, 0, 0] };
-const clippedUntil = [0, 0, 0];
+const silence = () => ({ inputs: INPUTS.map(() => 0), channels: CHANNELS.map(() => 0), mixes: OUTPUTS.map(() => 0) });
+let heard = silence();
+const clippedUntil = OUTPUTS.map(() => 0);
 
 async function act(action) {
   render(await invoke('act', { action }));
@@ -99,11 +109,17 @@ async function act(action) {
 
 // The mixer
 
-const heads = OUTPUTS.map((output) => {
+const heads = OUTPUTS.map((output, o) => {
   const who = el('span', { className: 'who' });
   const level = meter();
   level.node.setAttribute('role', 'img');
-  const node = el('div', { className: 'head' }, el('div', {}, el('h2', {}, output.name), who), level.node);
+  const title = el('div', {}, el('h2', {}, output.name), who);
+  if (o !== HEADPHONES) {
+    const test = el('button', { title: 'Record a few seconds and hear them', onclick: () => startTrial(o, test) }, 'Test');
+    test.setAttribute('aria-label', `Test ${output.name}`);
+    title.append(test);
+  }
+  const node = el('div', { className: 'head' }, title, level.node);
   $('heads').append(node);
   return { node, who, level };
 });
@@ -157,10 +173,13 @@ function renderMixer() {
 function cellWord(c, o, on, lit) {
   if (!on) return 'Off';
   if (!lit) return 'Muted';
-  if (c === MIC && o === 0) return 'On, you hear yourself';
-  if (c === DISCORD && o === 2) return 'On, friends hear an echo';
+  if (c === MIC && o === HEADPHONES) return 'On, you hear yourself';
+  if (c === DISCORD && o === VOICE) return 'On, friends hear an echo';
   return 'On';
 }
+
+/** Says which app isn't open, if the input is one. */
+const whatIsClosed = ({ kind, exe }) => (kind === 'app' ? `${appName(exe)} isn't open` : kind === 'browsers' ? 'No browser is open' : undefined);
 
 function sourceText(c) {
   const i = inputOf(c, view);
@@ -168,7 +187,7 @@ function sourceText(c) {
   const { state } = view.status.inputs[i];
   if (c === MIC && view.voicemodLost) return 'Not running';
   if (state === 'off') return 'Not set up yet';
-  if (state === 'missing') return input.kind === 'app' ? `${appName(input.exe)} isn't open` : 'Not connected';
+  if (state === 'missing') return whatIsClosed(input) ?? 'Not connected';
   if (state === 'failed') return 'Not working';
   if (c === MUSIC && heard.ducked) return 'Lowered now';
   if (c === MIC) return i === 1 ? 'Your real mic' : 'From Voicemod';
@@ -202,8 +221,8 @@ $('undo').addEventListener('click', () => act({ type: 'undoChanges' }));
 $('save').addEventListener('click', () => act({ type: 'savePreset' }));
 $('use-backup').addEventListener('click', () => act({ type: 'setSource', source: 'backup' }));
 $('hear').addEventListener('click', () => {
-  const cell = view.settings.live.mix[MIC][0];
-  act({ type: 'setCell', channel: MIC, output: 0, cell: { ...cell, on: !cell.on } });
+  const cell = view.settings.live.mix[MIC][HEADPHONES];
+  act({ type: 'setCell', channel: MIC, output: HEADPHONES, cell: { ...cell, on: !cell.on } });
 });
 
 const cleanup = () => view.settings.live.clean[view.settings.source];
@@ -229,7 +248,7 @@ function renderMic() {
   $('mic-lost').hidden = !view.voicemodLost;
   // Set only when needed, because screen readers announce every change.
   if (view.voicemodLost) setText($('mic-lost-text'), 'Voicemod stopped, so nobody can hear you.');
-  press($('hear'), live.mix[MIC][0].on);
+  press($('hear'), live.mix[MIC][HEADPHONES].on);
   setText($('clean-note'), `${backup ? 'Helps your real mic sound clearer' : 'Best left off, it can cut into Voicemod effects'}. Right-click one to adjust it.`);
   CLEANERS.forEach(({ id }, n) => press(cleaners[n], cleanup()[id].on));
 }
@@ -239,9 +258,9 @@ function renderMic() {
 let tuning;
 function openTuner(cleaner, button) {
   setText($('tuner-title'), cleaner.name);
-  const sliders = cleaner.sliders.map(({ key, label, unit, ...range }) => {
+  const sliders = cleaner.sliders.map(({ key, label, unit, signed, off, ...range }) => {
     const number = el('span', { className: 'number' });
-    const show = (value) => setText(number, `${value}${unit}`.replace('-', '−'));
+    const show = (value) => setText(number, !value && off ? off : `${signed && value > 0 ? '+' : ''}${value}${unit}`.replace('-', '−'));
     const control = slider({ ...range, label, oninput: (value) => { show(value); setCleaner(cleaner.id, { [key]: value }); } });
     const node = el('div', {}, el('div', { className: 'line baseline' }, el('span', { className: 'strong' }, label), number), control.node);
     return { node, set: (settings) => { control.set(settings[key]); show(settings[key]); } };
@@ -272,6 +291,85 @@ function renderTuner() {
     note += db > -70 ? ` Your mic is at −${Math.abs(Math.min(db, 0))} dB now.` : ' Your mic is silent now.';
   }
   setText($('tuner-note'), note);
+}
+
+// Testing a mix
+
+const TRIALS = {
+  stream: {
+    title: 'Test your stream',
+    recording: 'Talk now, with a game or music on. This records 5 seconds of what viewers get.',
+    playing: 'This is what viewers hear.',
+    good: 'That worked, and the volume is good.',
+    quiet: 'It works, but it’s very quiet. Turn up the blocks under Stream.',
+    silent: 'Nothing came through. Turn on a block under Stream and make some sound.',
+    loud: 'It works, but some parts are too loud. Turn down the loudest blocks under Stream.',
+  },
+  voice: {
+    title: 'Test your voice chat',
+    recording: 'Talk now. This records 5 seconds of what your friends get.',
+    playing: 'This is what your friends hear.',
+    good: 'That worked, and the volume is good.',
+    quiet: 'It works, but you’re very quiet. Turn up Mic under Voice chat.',
+    silent: 'Nothing came through. Check that Mic is on under Voice chat, and that your mic isn’t muted.',
+    loud: 'It works, but you’re too loud at times. Turn down Mic under Voice chat.',
+  },
+};
+const trialLevel = meter();
+trialLevel.node.id = 'trial-progress';
+$('trial-progress').replaceWith(trialLevel.node);
+let testing = null;
+
+async function startTrial(o, button) {
+  testing = { slot: OUTPUTS[o].slot };
+  setText($('trial-title'), TRIALS[testing.slot].title);
+  heard.trial = null;
+  renderTrial();
+  $('trial').showPopover();
+  const at = button.getBoundingClientRect();
+  const size = $('trial').getBoundingClientRect();
+  $('trial').style.left = `${Math.max(12, Math.min(at.left, innerWidth - size.width - 12))}px`;
+  $('trial').style.top = `${at.bottom + 10}px`;
+  await recordTrial();
+}
+
+async function recordTrial() {
+  try {
+    await invoke('try_out', { mix: testing.slot });
+  } catch (error) {
+    testing.failed = String(error);
+    renderTrial();
+  }
+}
+
+$('trial-button').addEventListener('click', () => {
+  if (!trialEnded()) return $('trial').hidePopover();
+  delete testing.failed;
+  heard.trial = null;
+  renderTrial();
+  recordTrial();
+});
+$('trial').addEventListener('toggle', (event) => {
+  if (event.newState !== 'closed') return;
+  testing = null;
+  invoke('stop_trial');
+});
+
+const trialEnded = () => !!testing.failed || ['finished', 'failed'].includes(heard.trial?.state);
+
+function renderTrial() {
+  if (!testing) return;
+  const texts = TRIALS[testing.slot];
+  const { state = 'recording', done = 0, verdict, reason } = heard.trial?.mix === testing.slot ? heard.trial : {};
+  const ended = trialEnded();
+  const unheard = state === 'playing' && view.status.outputs[HEADPHONES].state !== 'running';
+  setText($('trial-text'), testing.failed ?? (state === 'finished' ? texts[verdict]
+    : state === 'failed' ? reason
+      : unheard ? 'To hear it, choose your headphones in Sound setup.' : texts[state]));
+  $('trial').classList.toggle('playing', state === 'playing');
+  trialLevel.node.hidden = ended;
+  trialLevel.show(done);
+  setText($('trial-button'), ended ? 'Test again' : 'Stop');
 }
 
 // Lowering the music
@@ -360,6 +458,294 @@ function renderHotkeys() {
     : "Click a shortcut, then press the new keys. They also work while you're in a game."));
 }
 
+// What's wrong outside of b3r Mix, or new
+
+const quoted = (name) => `“${name}”`;
+/** Windows shows a cable's name twice, with a number in between. Once is enough. */
+const short = (name) => (/^b3r Mix/.test(name) ? name.replace(/ \(.*/, '') : name);
+const PROGRAMS = { voicemod: 'Voicemod', discord: 'Discord', roblox: 'Roblox', obs: 'OBS', nvidia: 'NVIDIA' };
+
+/** Who hears what twice. `now` is false if the app isn't listening at the moment. */
+function echoText({ program, channel, now }) {
+  const sound = CHANNELS[channel].name;
+  const why = `because ${sound} is on under Voice chat.`;
+  if (program === 'nvidia') {
+    const what = channel === MIC ? 'Your voice' : sound;
+    return `${what} ${now ? 'is' : 'would be'} in your NVIDIA replays twice, ${channel === MIC ? 'because Hear myself is on.' : why}`;
+  }
+  return `${program === 'discord' ? 'Your friends' : 'Other Roblox players'} ${now ? 'hear' : 'would hear'} themselves, ${why}`;
+}
+const stopEcho = ({ channel, output }) => act({ type: 'setCell', channel, output, cell: { ...view.settings.live.mix[channel][output], on: false } });
+
+const wrongMic = {
+  voicemod: (device) => `Voicemod listens to ${device}. Choose your real mic there.`,
+  discord: (device) => `Discord uses ${device} as your mic, so b3r Mix can’t change what friends hear.`,
+  roblox: (device) => `Roblox uses ${device} as your mic, so b3r Mix can’t change what players hear.`,
+  obs: (device) => `OBS records ${device} instead of “b3r Mix Stream”.`,
+  nvidia: (device) => `NVIDIA records ${device}, so your replays don’t have the voice from b3r Mix.`,
+};
+
+/** Every kind of notice, with the button that helps. */
+const NOTICES = {
+  echo: (echo) => ({ text: echoText(echo), button: 'Turn it off', fix: () => stopEcho(echo) }),
+  speakers: ({ device }) => ({
+    text: fixProblem || `Windows plays new apps on ${quoted(short(device))}, where you can’t hear them.`, button: 'Use your headphones', fix: () => fixDefault(true),
+  }),
+  mic: ({ device }) => ({
+    text: fixProblem || `Windows gives apps ${quoted(short(device))} as the mic, and nobody can hear you there.`, button: 'Use your own mic', fix: () => fixDefault(false),
+  }),
+  app: ({ program, uses }) => ({
+    text: uses.state === 'both' ? `OBS also records ${quoted(short(uses.device))}, so viewers hear everything twice.` : wrongMic[program](quoted(short(uses.device))),
+    button: 'Show me how', fix: () => openGuide(program),
+  }),
+  cables: () => ({
+    text: cableProblem || (addingCables ? 'Updating the cables. Windows may ask for your permission.' : 'Your cables need an update, so that other apps show clear names for them.'),
+    button: 'Update the cables',
+    fix: async () => { if (await addCables()) openGuide('discord'); },
+  }),
+  ready: ({ version }) => ({ text: `b3r Mix ${version} is ready. Your sound stops for a few seconds while it installs.`, button: 'Update now', fix: updateNow, wait: 'Later' }),
+  badKey: () => ({ text: 'The key for updates doesn’t work any more, so b3r Mix can’t find new versions.', button: 'Show me how', fix: openUpdates, wait: 'Later' }),
+  noKey: () => ({ text: 'b3r Mix can find its updates by itself. It needs a key from your GitHub once.', button: 'Show me how', fix: openUpdates }),
+};
+
+/** Whether news about updates can wait until b3r Mix starts the next time. */
+let later = false;
+
+/** What to tell next. What makes others hear the wrong thing goes first. */
+function nextNotice() {
+  const { notice, update, settings } = view;
+  const all = [
+    notice,
+    cables?.outdated && cablesUsed() && { kind: 'cables', key: 'cables' },
+    ['ready', 'badKey'].includes(update.state) && !later && { kind: update.state, ...update },
+    update.state === 'noKey' && { kind: 'noKey', key: 'updates' },
+  ];
+  return all.find((one) => one && !settings.ignored.includes(one.key));
+}
+
+const WARNING = 'M12 4 2.8 20h18.4zM12 10v4.5M12 17.3h.01';
+const NEWS = 'M12 4v10.5M7.5 10.5 12 15l4.5-4.5M5 19.5h14';
+let notice;
+function renderNotice() {
+  notice = nextNotice();
+  // The red one is more important.
+  $('notice').hidden = !notice || view.voicemodLost;
+  if (!notice) return;
+  const { text, button, wait = 'Ignore' } = NOTICES[notice.kind](notice);
+  setText($('notice-text'), text);
+  setText($('notice-fix'), button);
+  setText($('notice-ignore'), wait);
+  $('notice-fix').disabled = addingCables;
+  $('notice').querySelector('path').setAttribute('d', ['ready', 'noKey'].includes(notice.kind) ? NEWS : WARNING);
+}
+$('notice').prepend(icon(WARNING, 22, 2.2));
+$('notice-fix').addEventListener('click', () => NOTICES[notice.kind](notice).fix());
+$('notice-ignore').addEventListener('click', () => {
+  if (notice.key) return act({ type: 'ignoreWarning', key: notice.key });
+  later = true;
+  renderNotice();
+});
+
+/** Why Windows kept its default device, if it did. */
+let fixProblem = '';
+async function fixDefault(playback) {
+  fixProblem = '';
+  try {
+    render(await invoke('fix_default', { playback }));
+  } catch (error) {
+    fixProblem = String(error);
+    renderNotice();
+  }
+}
+
+// Setup guide
+
+let guide = null;
+let guideTimer;
+const APPS = [
+  {
+    id: 'voicemod', where: 'In Voicemod’s settings',
+    rows: ({ mic, headphones }) => [['Microphone', mic], ['Headphones', headphones]],
+    tip: 'Keep “Hear myself” off there, because b3r Mix has its own.',
+  },
+  {
+    id: 'discord', where: 'User Settings > Voice & Video',
+    rows: ({ voice, headphones }) => [['Input device', voice], ['Output device', headphones]],
+    tip: 'If it cuts into your changed voice, turn off Noise Suppression there.',
+  },
+  {
+    id: 'roblox', where: 'In a game, press Esc, then Settings',
+    rows: ({ voice }) => [['Input device', voice]],
+    tip: 'Some games don’t have voice chat, and then there is nothing to choose.',
+  },
+  {
+    id: 'obs', where: 'Sources > + > Audio Input Capture',
+    rows: ({ stream }) => [['Device', stream]],
+    tip: 'In Settings > Audio, set Desktop Audio and Mic/Auxiliary Audio to Disabled. The stream mix has all of that already.',
+  },
+  {
+    id: 'nvidia', name: 'NVIDIA replays', where: 'Press Alt+Z, then Settings > Audio',
+    rows: ({ voice }) => [['Microphone', voice]],
+    tip: 'Replays have everything you hear, plus this mic. So keep only Mic on under Voice chat, and Hear myself off.',
+  },
+];
+const USES = {
+  closed: () => ['', 'Not open'],
+  nothing: (id) => ['', id === 'nvidia' ? 'Not recording now' : id === 'obs' ? 'Open, but it records no sound now' : 'Open, but it uses no mic now'],
+  right: () => ['good', 'Set up right'],
+  wrong: (_, device) => ['problem', `Uses ${quoted(short(device))}`],
+  both: (_, device) => ['problem', `Also records ${quoted(short(device))}, so viewers hear everything twice`],
+};
+
+function guideCard(name, where, tip) {
+  const state = el('span', { className: 'state' });
+  const rows = el('dl');
+  const problem = el('div', { className: 'problem' });
+  const node = el('section', { className: 'step' },
+    el('div', { className: 'line' }, el('h3', {}, name), state), el('p', { className: 'note' }, where), rows, problem);
+  if (tip) node.append(el('p', { className: 'note' }, tip));
+  return {
+    node,
+    show: ([tone, text], list, problems) => {
+      state.dataset.tone = tone;
+      setText(state, text);
+      const shape = JSON.stringify([list, problems.map((p) => p.text)]);
+      if (node.dataset.shape === shape) return;
+      node.dataset.shape = shape;
+      rows.replaceChildren(...list.flatMap(([label, value]) => [el('dt', {}, label), value ? el('dd', {}, short(value)) : el('dd', { className: 'missing' }, 'Not set up yet')]));
+      problem.replaceChildren(...problems.map((p) => el('div', { className: 'line' }, el('span', {}, p.text), el('button', { onclick: p.fix }, p.button))));
+    },
+  };
+}
+
+const windowsCard = guideCard('Windows', 'Settings > System > Sound', 'Apps that don’t let you choose a device use these.');
+const appCards = APPS.map(({ id, name = PROGRAMS[id], where, tip }) => {
+  const card = guideCard(name, where, tip);
+  card.node.id = `guide-${id}`;
+  return card;
+});
+$('guide-body').append(windowsCard.node, ...appCards.map((card) => card.node));
+
+async function openGuide(program) {
+  $('setup').close();
+  $('guide').showModal();
+  await lookAtApps();
+  clearInterval(guideTimer);
+  guideTimer = setInterval(lookAtApps, 2000);
+  const card = program && $(`guide-${program}`);
+  if (card) {
+    card.scrollIntoView({ block: 'center' });
+    card.classList.add('here');
+  }
+}
+$('open-guide').addEventListener('click', () => openGuide());
+$('close-guide').addEventListener('click', () => $('guide').close());
+$('guide').addEventListener('close', () => {
+  clearInterval(guideTimer);
+  document.querySelector('.step.here')?.classList.remove('here');
+});
+
+async function lookAtApps() {
+  try {
+    guide = await invoke('guide');
+    renderGuide();
+  } catch (error) {
+    console.error('Could not look at the other apps:', error);
+  }
+}
+
+function renderGuide() {
+  if (!guide || !$('guide').open) return;
+  const { names, speakers, mic, apps, echoes } = guide;
+  const wrong = [['speakers', speakers, true], ['mic', mic, false]].filter(([, usual]) => usual?.better);
+  windowsCard.show(
+    wrong.length ? ['problem', 'Uses something else'] : ['good', 'Set up right'],
+    [['Output', names.headphones], ['Input', names.mic]],
+    wrong.map(([side, usual, playback]) => ({
+      text: fixProblem || `${playback ? 'Output' : 'Input'} is ${quoted(short(usual.device))} now.`,
+      button: playback ? 'Use your headphones' : 'Use your own mic',
+      fix: async () => { await fixDefault(playback); lookAtApps(); },
+    })),
+  );
+  APPS.forEach(({ id, rows }, n) => {
+    const { uses } = apps.find(({ program }) => program === id);
+    const own = echoes.filter(({ program }) => program === id);
+    appCards[n].show(USES[uses.state](id, uses.device), rows(names), own.map((echo) => ({
+      text: echoText(echo), button: 'Turn it off', fix: async () => { await stopEcho(echo); lookAtApps(); },
+    })));
+  });
+}
+
+// Updates
+
+let updateBusy = false;
+let updateProblem = '';
+
+function openUpdates() {
+  $('updates').showModal();
+  updateProblem = '';
+  renderUpdates();
+}
+$('open-updates').addEventListener('click', openUpdates);
+$('close-updates').addEventListener('click', () => $('updates').close());
+$('open-key-page').addEventListener('click', () => invoke('open_key_page'));
+
+/** Runs a command that has to do with updates, and says so if it doesn't work. */
+async function runUpdate(command, args) {
+  updateBusy = true;
+  updateProblem = '';
+  renderUpdates();
+  try {
+    const next = await invoke(command, args);
+    if (next) render(next);
+  } catch (error) {
+    updateProblem = String(error);
+  } finally {
+    updateBusy = false;
+    renderUpdates();
+  }
+}
+
+const updateNow = async () => {
+  await runUpdate('update_now');
+  // It worked if b3r Mix is gone by now.
+  if (updateProblem && !$('updates').open) $('updates').showModal();
+};
+$('update-now').addEventListener('click', updateNow);
+$('look-now').addEventListener('click', () => runUpdate('look_for_update'));
+$('forget-key').addEventListener('click', () => runUpdate('forget_key'));
+$('key-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  await runUpdate('use_key', { pasted: $('key').value });
+  if (!updateProblem) $('key').value = '';
+});
+
+function renderUpdates() {
+  const { version, update } = view;
+  const { state, reason } = update;
+  const ready = state === 'ready';
+  setText($('open-updates'), ready ? `Update to ${update.version}` : `Version ${version}`);
+  $('open-updates').classList.toggle('ready', ready);
+  if (!$('updates').open) return;
+
+  const hasKey = !['noKey', 'badKey'].includes(state);
+  setText($('updates-text'), {
+    noKey: `You have version ${version}. With a key from your GitHub, b3r Mix finds new versions by itself.`,
+    badKey: `You have version ${version}. ${reason}`,
+    waiting: `You have version ${version}. b3r Mix is looking for a newer one.`,
+    newest: `You have the newest version, ${version}.`,
+    ready: `Version ${update.version} is ready. Your sound stops for a few seconds while it installs.`,
+    failed: `You have version ${version}. ${reason}`,
+  }[state]);
+  $('key-steps').hidden = hasKey;
+  $('has-key').hidden = !hasKey;
+  $('update-now').hidden = !ready;
+  setText($('look-now'), updateBusy && !ready ? 'Looking' : 'Look now');
+  setText($('use-key'), updateBusy ? 'Trying the key' : 'Use this key');
+  setText($('updates-problem'), updateProblem);
+  for (const button of $('updates').querySelectorAll('button:not(#close-updates, #open-key-page)')) button.disabled = updateBusy;
+}
+
 // Sound setup
 
 let devices = { recording: [], playback: [], apps: [] };
@@ -391,7 +777,7 @@ let cables;
 let addingCables = false;
 let cableProblem = '';
 const cableText = el('p', { className: 'note', id: 'cable-text', role: 'status' });
-const cableButton = el('button', { id: 'add-cables', onclick: addCables });
+const cableButton = el('button', { id: 'add-cables', onclick: () => (cablesDone() ? openGuide() : addCables()) });
 const cableNode = el('div', { className: 'cables' }, cableText, cableButton);
 
 async function addCables() {
@@ -402,6 +788,7 @@ async function addCables() {
     render(await invoke('add_cables'));
     cables = await invoke('cables');
     refreshDevices();
+    return true;
   } catch (error) {
     cableProblem = String(error);
   } finally {
@@ -410,21 +797,25 @@ async function addCables() {
   }
 }
 
-/** Whether the stream and Discord mixes go into b3r Mix's own cables. */
+/** Whether the stream and voice chat mixes go into b3r Mix's own cables. */
 const cablesUsed = () => view.settings.devices.outputs.slice(1).every((output) => output?.name.startsWith('b3r Mix '));
 
+const cablesDone = () => cables?.ready && !cables.outdated && cablesUsed();
+
 function renderCables() {
-  const done = cables?.ready && !cables.outdated && cablesUsed();
+  const done = cablesDone();
   setText(cableText, cableProblem
     || (addingCables ? 'Setting up the cables. Windows may ask for your permission.'
-      : done ? 'Now choose “b3r Mix Discord” as the input device in Discord, and “b3r Mix Stream” as an audio input in OBS.'
+      : done ? 'Your cables are ready. In Discord and Roblox, choose “b3r Mix Voice” as the mic. In OBS, choose “b3r Mix Stream”.'
         : cables && !cables.steam && !cables.ready ? 'b3r Mix can make its own cables to OBS and Discord. They use the audio driver that comes with Steam, so install Steam and open it once.'
-          : cables?.outdated ? 'Your cables need an update. It gives Windows your own mic back as the default, and names the cables clearly in every app. Windows will ask for your permission.'
-            : 'b3r Mix needs two cables of its own, one to OBS and one to Discord. Windows will ask for your permission.'));
+          : cables?.outdated ? 'Your cables need an update. It names them clearly in every app, and gives Windows your own mic back as the default. Windows will ask for your permission.'
+            : 'b3r Mix needs two cables of its own, one to OBS and one to Discord and Roblox. Windows will ask for your permission.'));
   cableText.classList.toggle('problem', !!cableProblem);
-  setText(cableButton, cables?.outdated ? 'Update the cables' : cables?.ready ? 'Use the b3r Mix cables' : 'Add the cables');
-  cableButton.hidden = !cables || done || (!cables.steam && !(cables.ready && !cables.outdated));
+  setText(cableButton, done ? 'Show me how' : cables?.outdated ? 'Update the cables' : cables?.ready ? 'Use the b3r Mix cables' : 'Add the cables');
+  cableButton.classList.toggle('calm', !!done);
+  cableButton.hidden = !cables || (!cables.steam && !(cables.ready && !cables.outdated));
   cableButton.disabled = addingCables;
+  renderNotice();
 }
 
 $('setup-body').append(
@@ -491,13 +882,13 @@ function renderSetup() {
     if (mic) groups.push(['Microphones', recordings]);
     else {
       groups.push(
-        ['Apps', [[{ kind: 'others' }, 'All other apps'], ...devices.apps.map(({ exe }) => [{ kind: 'app', exe }, appName(exe)])]],
+        ['Apps', [[{ kind: 'browsers' }, 'All web browsers'], [{ kind: 'others' }, 'All other apps'], ...devices.apps.map(({ exe }) => [{ kind: 'app', exe }, appName(exe)])]],
         ['Microphones and other inputs', recordings],
         ['Everything that plays on', pickable(devices.playback, (device) => ({ kind: 'playback', ...device }))],
       );
     }
     fill(inputChoices[i].select, groups, input, (a, b) => a.kind === b.kind
-      && (['none', 'others'].includes(a.kind) || (a.kind === 'app' ? a.exe.toLowerCase() === b.exe.toLowerCase() : sameDevice(a, b))));
+      && (['none', 'browsers', 'others'].includes(a.kind) || (a.kind === 'app' ? a.exe.toLowerCase() === b.exe.toLowerCase() : sameDevice(a, b))));
 
     const app = input.kind === 'app' && devices.apps.find(({ exe }) => exe.toLowerCase() === input.exe.toLowerCase());
     const elsewhere = app && headphones && !app.playsOn.includes(headphones.id)
@@ -522,7 +913,7 @@ function describe({ text }, { state, reason }, problem, input) {
     off: '',
     starting: 'Connecting',
     running: 'Connected',
-    missing: input?.kind === 'app' ? `${appName(input.exe)} isn't open. It connects by itself when you open it.` : 'Not found. It connects by itself when you plug it in.',
+    missing: input && whatIsClosed(input) ? `${whatIsClosed(input)}. It connects by itself when you open it.` : 'Not found. It connects by itself when you plug it in.',
     failed: reason,
   };
   setText(text, problem || words[state]);
@@ -535,7 +926,7 @@ function renderDevicesBar() {
   const named = (test) => all.filter(test).map(([name]) => name).join(', ');
   const unset = named(([, { state }]) => state === 'off');
   // A closed app is nothing to fix, unlike a device that is gone.
-  const broken = named(([, { state }, kind]) => state === 'failed' || (state === 'missing' && kind !== 'app'));
+  const broken = named(([, { state }, kind]) => state === 'failed' || (state === 'missing' && !['app', 'browsers'].includes(kind)));
   const looping = view.loops.some(Boolean);
   $('devices-bar').classList.toggle('attention', !!(unset || broken || looping));
   setText($('devices-text'), broken ? `Not connected: ${broken}`
@@ -551,7 +942,7 @@ const decibels = (peak) => 20 * Math.log10(Math.max(peak, 1e-6));
 const onMeter = (peak) => Math.min(1, Math.max(0, decibels(peak) / 60 + 1));
 const FALL = 0.045;
 
-const shown = { inputs: [0, 0, 0, 0, 0], channels: [0, 0, 0, 0], mixes: [0, 0, 0], cells: CHANNELS.map(() => [0, 0, 0]) };
+const shown = { ...silence(), cells: CHANNELS.map(() => OUTPUTS.map(() => 0)) };
 const settle = (list, n, value) => (list[n] = Math.max(value, list[n] - FALL, 0));
 
 function renderMeters() {
@@ -581,6 +972,7 @@ async function listenToLevels() {
     renderHeads();
     setText(rows[MUSIC].source, sourceText(MUSIC));
     renderTuner();
+    renderTrial();
   } finally {
     // Stops by itself while the window is hidden, when nobody sees the meters.
     setTimeout(() => requestAnimationFrame(listenToLevels), calm.matches ? 400 : 40);
@@ -602,10 +994,17 @@ function render(next) {
   showDuck(duck);
   renderHotkeys();
   renderDevicesBar();
+  renderNotice();
+  renderUpdates();
   renderSetup();
+  renderGuide();
 }
 
-document.addEventListener('contextmenu', (event) => event.preventDefault());
+document.addEventListener('contextmenu', (event) => {
+  // The key can be pasted with a right-click.
+  if (event.target.id !== 'key') event.preventDefault();
+});
 render(await invoke('load'));
+invoke('cables').then((found) => { cables = found; renderNotice(); });
 listen('view', ({ payload }) => render(payload));
 listenToLevels();

@@ -22,7 +22,7 @@ use windows::core::{interface, w, IUnknown, IUnknown_Vtbl, Result, GUID, HRESULT
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_DeviceDesc;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FirstInstallDate;
-use windows::Win32::Foundation::{CloseHandle, PROPERTYKEY};
+use windows::Win32::Foundation::{CloseHandle, E_UNEXPECTED, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
@@ -48,11 +48,12 @@ const CALM_AT_LAST: Duration = Duration::from_secs(10);
 /// Devices from one installation are this close together.
 const TOGETHER: Duration = Duration::from_secs(120);
 
-/// Windows adds a number, as in `ROOT\B3RMIXSTREAM\0000`.
+/// Windows adds a number, as in `ROOT\B3RMIXSTREAM\0000`. Nobody sees these. The voice
+/// cable keeps its first one, so that apps keep it when b3r Mix is updated.
 fn device_name(cable: Cable) -> &'static str {
     match cable {
         Cable::Stream => "B3RMIXSTREAM",
-        Cable::Discord => "B3RMIXDISCORD",
+        Cable::Voice => "B3RMIXDISCORD",
     }
 }
 
@@ -82,8 +83,8 @@ pub fn create() -> std::result::Result<(), CableError> {
         let steam_has_it = exists(FOR_STEAM);
         let ends = || Cable::ALL.map(|cable| endpoints(cable).ok().flatten());
         let mut found = ends();
-        // Installing the driver again would make them new devices, and Discord and OBS
-        // would lose sight of the ones they use.
+        // Installing the driver again would make them new devices, and other apps would lose
+        // sight of the ones they use.
         if found.iter().any(Option::is_none) {
             for cable in Cable::ALL {
                 if !exists(device_name(cable)) {
@@ -155,6 +156,27 @@ pub fn give_defaults_back(before: Defaults, mic: Option<DeviceRef>, headphones: 
         Defaults(wanted.collect()).restore();
     });
     let _ = done.join();
+}
+
+/// Someone can have another device for calls, and that stays if it's one that works.
+pub fn use_by_default(device: DeviceRef, playback: bool) -> std::result::Result<(), i32> {
+    let change = move || unsafe {
+        let _ = wasapi::initialize_mta();
+        let all = enumerator()?;
+        let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
+        let flow = if playback { eRender } else { eCapture };
+        let id = wide(&device.id);
+        for role in ROLES {
+            let for_calls = role == eCommunications;
+            if !for_calls || !DefaultDevice::read(&all, flow, role).is_ok_and(|now| now.is_wanted()) {
+                policy.set_default_endpoint(PCWSTR(id.as_ptr()), role).ok()?;
+            }
+        }
+        Result::Ok(())
+    };
+    // Runs on its own thread, because the caller's may belong to a window.
+    let done = std::thread::spawn(move || change().map_err(|e| e.code().0));
+    done.join().unwrap_or(Err(E_UNEXPECTED.0))
 }
 
 pub fn defaults() -> Defaults {

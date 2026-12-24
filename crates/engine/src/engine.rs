@@ -1,15 +1,17 @@
 //! Runs the mixer on real devices.
 //!
 //! Each device has its own thread that only moves sound in or out of a queue. Apps are
-//! looked after in [`crate::listeners`]. One more thread mixes every 5 ms. No device sets the pace, so any of them can be
-//! unplugged and come back without the others noticing.
+//! looked after in [`crate::listeners`]. One more thread mixes, block by block. No device
+//! sets the pace, so any of them can be unplugged and come back without the others
+//! noticing.
 
 use crate::backend::{self, Run};
 use crate::listeners::{self, Statuses};
-use crate::mixer::{Mixer, INPUTS, SILENCE};
-use crate::model::{Devices, Input, Settings, CHANNELS, MIXES};
+use crate::mixer::{Mixer, SILENCE};
+use crate::model::{DeviceRef, Devices, Input, OutputSlot, Settings, CHANNELS, INPUTS, MIXES};
 use crate::puller::Puller;
 use crate::ring::Ring;
+use crate::trial::{self, Trial};
 use crate::{Frame, BLOCK, SAMPLE_RATE};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -52,12 +54,15 @@ pub struct DeviceInfo {
     pub is_default: bool,
 }
 
-/// An app that has sound open, and the devices it plays on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// An app that has sound open, and the ids of the devices it does that on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     pub exe: String,
+    /// Also has the ones it records the sound of.
     pub plays_on: Vec<String>,
+    /// The mics it uses right now.
+    pub listens_to: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -67,13 +72,14 @@ pub struct DeviceList {
     pub apps: Vec<AppInfo>,
 }
 
-/// The loudest moments since the last reading.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+/// The loudest moments since the last reading, and other things that change all the time.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Meters {
     pub inputs: [f32; INPUTS],
     pub channels: [f32; CHANNELS],
     pub mixes: [f32; MIXES],
     pub ducked: bool,
+    pub trial: Option<trial::Report>,
 }
 
 pub fn list_devices() -> Result<DeviceList, String> {
@@ -125,6 +131,12 @@ pub(crate) struct Shared {
     mix_peaks: [Peak; MIXES],
     ducked: AtomicBool,
     duck_gain: AtomicU32,
+    /// Where a copy of one mix goes while it's tested.
+    pub tap: Mutex<Option<(usize, Arc<Ring>)>>,
+    /// Only for the headphones.
+    pub playback: Ring,
+    /// Keeps the apps quiet, so that the playback can be heard.
+    pub hush: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -146,6 +158,7 @@ pub struct Engine {
     devices: Devices,
     inputs: [Option<Worker>; INPUTS],
     outputs: [Option<Worker>; MIXES],
+    trial: Option<Trial>,
 }
 
 impl Engine {
@@ -162,6 +175,9 @@ impl Engine {
             mix_peaks: Default::default(),
             ducked: AtomicBool::new(false),
             duck_gain: AtomicU32::new(1f32.to_bits()),
+            tap: Mutex::default(),
+            playback: Ring::default(),
+            hush: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let mixer = {
@@ -177,6 +193,7 @@ impl Engine {
             devices: Devices::default(),
             inputs: Default::default(),
             outputs: Default::default(),
+            trial: None,
         };
         engine.update(settings);
         engine
@@ -225,7 +242,9 @@ impl Engine {
         let apps = lock(&self.apps).clone();
         Status {
             inputs: std::array::from_fn(|i| match &self.devices.inputs[i] {
-                Input::App { .. } | Input::Others => apps[i].clone().unwrap_or(StreamStatus::Starting),
+                Input::App { .. } | Input::Browsers | Input::Others => {
+                    apps[i].clone().unwrap_or(StreamStatus::Starting)
+                }
                 _ => of(&self.inputs[i]),
             }),
             outputs: std::array::from_fn(|i| of(&self.outputs[i])),
@@ -239,13 +258,26 @@ impl Engine {
             channels: std::array::from_fn(|i| s.channel_peaks[i].take()),
             mixes: std::array::from_fn(|i| s.mix_peaks[i].take()),
             ducked: s.ducked.load(Ordering::Relaxed),
+            trial: self.trial.as_ref().map(Trial::report),
         }
+    }
+
+    /// Records a mix and plays it back. `cable` is where other apps get it, if that's known.
+    pub fn try_out(&mut self, mix: OutputSlot, cable: Option<DeviceRef>) {
+        // The one before has to stop first.
+        self.trial = None;
+        self.trial = Some(Trial::start(self.shared.clone(), mix, cable));
+    }
+
+    pub fn stop_trial(&mut self) {
+        self.trial = None;
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.trial = None;
         let workers = self.inputs.iter_mut().chain(&mut self.outputs);
         let stopping: Vec<_> = workers.filter_map(Option::take).map(Worker::stop).collect();
         for thread in stopping.into_iter().chain(self.threads.drain(..)) {
@@ -260,6 +292,8 @@ fn mix_forever(shared: &Shared) {
     let mut sources = shared.inputs.clone().map(Source::new);
     let mut inputs = [SILENCE; INPUTS];
     let mut outputs = [SILENCE; MIXES];
+    let mut playback = Vec::with_capacity(BLOCK);
+    let mut for_you;
     let mut settings = lock(&shared.settings).clone();
     let mut due = Instant::now();
 
@@ -282,9 +316,16 @@ fn mix_forever(shared: &Shared) {
             source.follow(apps);
             source.pull(block);
         }
-        let levels = mixer.process(&inputs, &settings, &mut outputs);
+        playback.clear();
+        shared.playback.pop_into(&mut playback, BLOCK);
+        for_you = SILENCE;
+        for_you[..playback.len()].copy_from_slice(&playback);
+        let levels = mixer.process(&inputs, &for_you, &settings, &mut outputs);
         for (ring, block) in shared.outputs.iter().zip(&outputs) {
             ring.push(block);
+        }
+        if let Some((mix, copy)) = &*lock(&shared.tap) {
+            copy.push(&outputs[*mix]);
         }
 
         let raise = |peaks: &[Peak], values: &[f32]| {

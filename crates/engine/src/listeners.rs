@@ -1,17 +1,19 @@
 //! Looks after the channels that listen to apps: finds the apps, takes in their sound,
 //! and sets how loud they are in the headphones.
 
-use crate::apps::{self, Share};
+use crate::apps::{self, Process, Share};
 use crate::backend::{self, Session, Sessions};
 use crate::engine::{lock, spawn, Shared, StreamStatus, Worker};
 use crate::level::{self, Track, GENTLE_DB, QUICK_DB, QUIETEST, STEP};
-use crate::mixer::{volume_gain, INPUTS};
-use crate::model::{Settings, HEADPHONES, MIXES, MUSIC};
+use crate::mixer::volume_gain;
+use crate::model::{Input, Settings, HEADPHONES, INPUTS, MIXES, MUSIC};
+use crate::programs::Program;
 use crate::ring::Ring;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::{Frame, SAMPLE_RATE};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -20,11 +22,19 @@ use std::time::{Duration, Instant};
 const LOOK: Duration = Duration::from_millis(300);
 /// Sound from before an app got its volume is still on its way for this long.
 const SETTLE: Duration = Duration::from_millis(150);
+/// How much is left of the apps while a test is played back.
+const HUSH: f32 = 0.06;
+/// An app that gave nothing for this long isn't just between two sounds.
+const QUIET: u32 = SAMPLE_RATE;
+/// Longer than sound needs to get here.
+const DOUBT: Duration = Duration::from_millis(250);
 
 /// One app that is listened to.
 struct Listener {
     ring: Arc<Ring>,
     worker: Worker,
+    /// Frames of nothing at all since its last sound.
+    silence: Arc<AtomicU32>,
 }
 
 struct Channel {
@@ -56,6 +66,8 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
         let mut volumes = Volumes::load(file);
         let mut channels: [Channel; INPUTS] = Default::default();
         let mut inputs = Default::default();
+        let mut players = Players::default();
+        let mut recorders = Recorders::default();
         let mut looked = None::<Instant>;
         let mut stopping = Vec::new();
 
@@ -66,12 +78,20 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
                 looked = Some(Instant::now());
                 inputs = settings.devices.inputs.clone();
                 let now = sessions.list();
-                let playing: HashSet<u32> = now.iter().map(|s| s.pid).collect();
-                let shares = apps::divide(&backend::processes(), &playing, &inputs, std::process::id());
+                let processes = backend::processes();
+                let others = channels.iter().zip(&inputs).filter(|(_, input)| **input == Input::Others);
+                let quiet: Vec<u32> = others.flat_map(|(channel, _)| channel.quiet()).collect();
+                let recorders = recorders.update(&now, &processes, &quiet);
+                let mut players = players.update(now.iter().map(|s| s.pid), &processes);
+                players.retain(|pid| !recorders.contains(pid));
+                let mut shares = apps::divide(&processes, &players, &inputs, std::process::id());
+                for share in shares.iter_mut().flatten() {
+                    share.members.retain(|pid| !recorders.contains(pid));
+                }
                 for (slot, channel) in channels.iter_mut().enumerate() {
                     if channel.listeners.is_empty() {
                         // Nobody hears it move.
-                        channel.level = wanted(slot, &settings, shared.duck_gain()).max(QUIETEST);
+                        channel.level = wanted(slot, &settings, &shared).max(QUIETEST);
                     }
                 }
                 let levels = std::array::from_fn(|slot| channels[slot].level);
@@ -90,7 +110,7 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
 
             for (slot, channel) in channels.iter_mut().enumerate() {
                 let step = if heard_elsewhere(slot, &settings) { GENTLE_DB } else { QUICK_DB };
-                let next = level::toward(channel.level, wanted(slot, &settings, shared.duck_gain()), step);
+                let next = level::toward(channel.level, wanted(slot, &settings, &shared), step);
                 if next != channel.level {
                     channel.level = next;
                     volumes.set(slot, next);
@@ -108,6 +128,56 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
             let _ = thread.join();
         }
     })
+}
+
+/// The processes that played sound since they were started. Many apps open their sound
+/// again for every beep, and by staying with them b3r Mix doesn't miss the start of it.
+#[derive(Default)]
+struct Players(BTreeMap<u32, String>);
+
+impl Players {
+    /// Returns all of them, those that play `now` first.
+    fn update(&mut self, now: impl Iterator<Item = u32>, processes: &[Process]) -> Vec<u32> {
+        let now: BTreeSet<u32> = now.collect();
+        // Windows uses the numbers of closed processes again.
+        self.0.retain(|pid, exe| processes.iter().any(|p| p.pid == *pid && p.exe == *exe));
+        let new = processes.iter().filter(|p| now.contains(&p.pid));
+        self.0.extend(new.map(|p| (p.pid, p.exe.clone())));
+        let earlier = self.0.keys().filter(|pid| !now.contains(pid));
+        now.iter().chain(earlier).copied().collect()
+    }
+}
+
+/// Programs that record what plays on a device, for replays. In Windows they look like
+/// apps that play there, but their volume is the one they record with, so it has to stay.
+/// Their own sound isn't missed, because they have none: the meter in Windows shows what
+/// they record, while listening to them gives nothing.
+#[derive(Default)]
+struct Recorders {
+    suspects: HashMap<u32, Instant>,
+    known: HashSet<u32>,
+}
+
+impl Recorders {
+    /// `quiet` are the apps that are listened to but gave nothing for a while. Returns all
+    /// processes to stay away from.
+    fn update(&mut self, sessions: &[Session], processes: &[Process], quiet: &[u32]) -> HashSet<u32> {
+        let families: Vec<HashSet<u32>> = quiet.iter().map(|root| apps::tree(processes, *root)).collect();
+        // An app that someone turned off in Windows shows sound and gives none, too.
+        let is_off = |s: &Session| s.is_muted() || s.volume() == Some(0.0);
+        let is_quiet = |s: &Session| families.iter().any(|family| family.contains(&s.pid));
+        let odd = |s: &&Session| is_quiet(s) && s.peak() > 0.0 && !is_off(s);
+        let odd: HashSet<u32> = sessions.iter().filter(odd).map(|s| s.pid).collect();
+        self.suspects.retain(|pid, _| odd.contains(pid));
+        for pid in odd {
+            if self.suspects.entry(pid).or_insert_with(Instant::now).elapsed() > DOUBT {
+                self.known.insert(pid);
+            }
+        }
+        self.known.retain(|pid| processes.iter().any(|p| p.pid == *pid));
+        let nvidia = processes.iter().filter(|p| Program::of(&p.exe) == Some(Program::Nvidia));
+        nvidia.map(|p| p.pid).chain(self.known.iter().copied()).collect()
+    }
 }
 
 /// For the apps that are open. The others can't be reached until they are.
@@ -132,7 +202,7 @@ fn channel_of(slot: usize) -> Option<usize> {
     slot.checked_sub(1).filter(|channel| *channel > 0)
 }
 
-/// Whether the stream or Discord gets this sound too.
+/// Whether the stream or friends get this sound too.
 fn heard_elsewhere(slot: usize, settings: &Settings) -> bool {
     channel_of(slot).is_some_and(|channel| {
         let on = |mix: usize| mix != HEADPHONES && settings.live.mix[channel][mix].on;
@@ -140,8 +210,14 @@ fn heard_elsewhere(slot: usize, settings: &Settings) -> bool {
     })
 }
 
-/// How loud a channel should be in the headphones.
-fn wanted(slot: usize, settings: &Settings, duck_gain: f32) -> f32 {
+/// How loud a channel should be in the headphones right now.
+fn wanted(slot: usize, settings: &Settings, shared: &Shared) -> f32 {
+    let hush = if shared.hush.load(Ordering::Relaxed) { HUSH } else { 1.0 };
+    hush * chosen(slot, settings, shared.duck_gain())
+}
+
+/// How loud the person wants a channel to be in the headphones.
+fn chosen(slot: usize, settings: &Settings, duck_gain: f32) -> f32 {
     let Some(channel) = channel_of(slot) else { return 1.0 };
     let cell = settings.live.mix[channel][HEADPHONES];
     let gain = if cell.on && !settings.muted[channel] { volume_gain(cell.vol) } else { 0.0 };
@@ -168,10 +244,12 @@ impl Channel {
             self.track.push(Instant::now(), self.level);
         }
         for pid in new {
-            let ring = Arc::new(Ring::default());
+            let (ring, silence) = (Arc::new(Ring::default()), Arc::new(AtomicU32::new(0)));
             let (to, track, from) = (ring.clone(), self.track.clone(), Instant::now() + SETTLE);
+            let nothing = silence.clone();
             let worker = Worker::start(None, move |run| {
                 backend::listen(pid, run, |frames, mixed| {
+                    count_silence(&nothing, frames);
                     if mixed < from {
                         frames.fill([0.0; 2]);
                     }
@@ -179,9 +257,14 @@ impl Channel {
                     to.push(frames);
                 })
             });
-            self.listeners.insert(pid, Listener { ring, worker });
+            self.listeners.insert(pid, Listener { ring, worker, silence });
         }
         true
+    }
+
+    fn quiet(&self) -> impl Iterator<Item = u32> + '_ {
+        let quiet = |l: &Listener| l.silence.load(Ordering::Relaxed) > QUIET;
+        self.listeners.iter().filter(move |(_, listener)| quiet(listener)).map(|(pid, _)| *pid)
     }
 
     fn status(&self, share: &Share) -> StreamStatus {
@@ -194,6 +277,15 @@ impl Channel {
             Some(failed) if !each.contains(&StreamStatus::Running) => failed.clone(),
             _ => StreamStatus::Running,
         }
+    }
+}
+
+fn count_silence(silence: &AtomicU32, frames: &[Frame]) {
+    if frames.iter().flatten().all(|s| *s == 0.0) {
+        let before = silence.load(Ordering::Relaxed);
+        silence.store(before.saturating_add(frames.len() as u32), Ordering::Relaxed);
+    } else {
+        silence.store(0, Ordering::Relaxed);
     }
 }
 
@@ -309,7 +401,7 @@ impl Volumes {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
-    use crate::model::{Cell, DISCORD, GAME};
+    use crate::model::{Cell, BROWSER, DISCORD, GAME};
 
     const GAME_SLOT: usize = 2;
 
@@ -414,12 +506,61 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_stopped_playing_is_remembered_until_it_closes() {
+        let process = |pid, exe: &str| Process { pid, parent: 1, exe: exe.into() };
+        let (chat, game) = (process(5, "chat.exe"), process(9, "game.exe"));
+        let mut players = Players::default();
+        let open = [chat, game.clone()];
+        assert_eq!(players.update([5].into_iter(), &open), [5]);
+        assert_eq!(players.update([9].into_iter(), &open), [9, 5], "the one that plays now comes first");
+        let reused = [process(5, "other.exe"), game];
+        assert_eq!(players.update([].into_iter(), &reused), [9]);
+    }
+
+    #[test]
+    fn a_recorder_shows_sound_but_has_none() {
+        let process = |pid, exe: &str| Process { pid, parent: 1, exe: exe.into() };
+        let open = [process(5, "recorder.exe"), process(6, "game.exe"), process(7, "nvcontainer.exe")];
+        let shows = |pid, peak| {
+            let session = Session { pid, peak, ..Session::default() };
+            session.set_volume(1.0);
+            session
+        };
+        let mut recorders = Recorders::default();
+        let both = [shows(5, 0.1), shows(6, 0.1)];
+        assert_eq!(recorders.update(&both, &open, &[5, 6]), [7].into(), "they can have just started");
+        std::thread::sleep(DOUBT + Duration::from_millis(10));
+        assert_eq!(recorders.update(&both, &open, &[5]), [5, 7].into(), "the game was heard by now");
+        assert_eq!(recorders.update(&[shows(5, 0.0)], &open, &[]), [5, 7].into(), "also in a quiet moment");
+        assert!(recorders.update(&[], &open[1..2], &[]).is_empty(), "both are closed");
+
+        // Somebody only turned these down in the volume mixer.
+        let off = [Session { muted: true, ..shows(5, 0.1) }, shows(6, 0.1)];
+        off[1].set_volume(0.0);
+        for _ in 0..2 {
+            assert!(recorders.update(&off, &open[..2], &[5, 6]).is_empty());
+            std::thread::sleep(DOUBT + Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn silence_is_counted_until_the_next_sound() {
+        let silence = AtomicU32::new(0);
+        count_silence(&silence, &[[0.0; 2]; 480]);
+        count_silence(&silence, &[[0.0; 2]; 480]);
+        assert_eq!(silence.load(Ordering::Relaxed), 960);
+        count_silence(&silence, &[[0.0, 1e-9], [0.0; 2]]);
+        assert_eq!(silence.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn the_headphones_column_decides_how_loud_an_app_plays() {
         let mut settings = Settings::default();
         settings.live.mix[GAME][HEADPHONES] = Cell { on: true, vol: 50 };
         settings.live.mix[MUSIC][HEADPHONES] = Cell { on: true, vol: 100 };
+        settings.live.mix[BROWSER][HEADPHONES] = Cell { on: true, vol: 10 };
         settings.muted[DISCORD] = true;
-        let each: [f32; INPUTS] = std::array::from_fn(|slot| wanted(slot, &settings, 0.1));
-        assert_eq!(each, [1.0, 1.0, 0.25, 0.0, 0.1]);
+        let each: [f32; INPUTS] = std::array::from_fn(|slot| chosen(slot, &settings, 0.1));
+        assert_eq!(each, [1.0, 1.0, 0.25, 0.0, 0.1, volume_gain(10)]);
     }
 }

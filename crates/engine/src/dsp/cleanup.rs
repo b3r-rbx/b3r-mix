@@ -1,8 +1,9 @@
-//! Mic cleanup: noise removal, then a gate, then a compressor.
+//! Mic cleanup: noise removal, then a gate, an equalizer and a compressor.
 //!
 //! Every part can be switched while sound is playing. Gains always glide to
 //! their new value, so nothing clicks.
 
+use super::eq::EqState;
 use crate::model::{Cleanup, Compressor, Gate, Noise};
 use crate::{db_to_gain, frame_peak, gain_to_db, smoothing, Frame, SAMPLE_RATE};
 use nnnoiseless::DenoiseState;
@@ -12,6 +13,7 @@ use std::collections::VecDeque;
 pub struct CleanupChain {
     noise: NoiseRemoval,
     gate: GateState,
+    eq: EqState,
     comp: CompressorState,
 }
 
@@ -19,6 +21,7 @@ impl CleanupChain {
     pub fn process(&mut self, frames: &mut [Frame], settings: &Cleanup) {
         self.noise.process(frames, &settings.noise);
         self.gate.process(frames, &settings.gate);
+        self.eq.process(frames, &settings.eq);
         self.comp.process(frames, &settings.comp);
     }
 

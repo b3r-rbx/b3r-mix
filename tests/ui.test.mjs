@@ -29,7 +29,7 @@ before(async () => {
 after(async () => { await browser?.close(); server.close(); });
 
 beforeEach(async () => {
-  page = await browser.newPage({ viewport: { width: 1360, height: 1060 } });
+  page = await browser.newPage({ viewport: { width: 1360, height: 990 } });
   problems = [];
   page.on('pageerror', (error) => problems.push(String(error)));
   page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
@@ -45,6 +45,9 @@ afterEach(async () => {
 const button = (name) => page.getByRole('button', { name, exact: true });
 const pressed = (name) => button(name).getAttribute('aria-pressed');
 const settings = () => page.evaluate(() => window.fake.view.settings);
+/** Changes something outside of the window, and tells the window. */
+const change = (f, arg) => page.evaluate(([f, arg]) => { new Function('fake', 'arg', `(${f})(fake, arg)`)(window.fake, arg); window.fake.show(); }, [String(f), arg]);
+const called = (name) => page.evaluate((name) => window.fake.calls.filter(([n]) => n === name).map(([, args]) => args), name);
 const shoot = async (name) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 
 async function connect() {
@@ -53,11 +56,11 @@ async function connect() {
     window.fake.devices = {
       recording: [device('Microphone (Voicemod Virtual Audio Device (WDM))', true), device('Microphone (USB mic)'), device('CABLE Output (VB-Audio Virtual Cable)')],
       playback: [device('Headphones (USB headset)', true), device('CABLE Input (VB-Audio Virtual Cable)'), device('Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)')],
-      apps: [{ exe: 'Discord.exe', playsOn: ['Headphones (USB headset)'] }, { exe: 'Spotify.exe', playsOn: ['Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)'] }],
+      apps: [{ exe: 'Discord.exe', playsOn: ['Headphones (USB headset)'], listensTo: [] }, { exe: 'Spotify.exe', playsOn: ['Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)'], listensTo: [] }],
     };
     const d = window.fake.view.settings.devices;
     const recording = (n) => { const { id, name } = window.fake.devices.recording[n]; return { kind: 'recording', id, name }; };
-    d.inputs = [recording(0), recording(1), { kind: 'others' }, { kind: 'app', exe: 'Discord.exe' }, { kind: 'app', exe: 'Spotify.exe' }];
+    d.inputs = [recording(0), recording(1), { kind: 'others' }, { kind: 'app', exe: 'Discord.exe' }, { kind: 'app', exe: 'Spotify.exe' }, { kind: 'browsers' }];
     d.outputs = window.fake.devices.playback.map(({ id, name }) => ({ id, name }));
     window.fake.show();
   });
@@ -74,6 +77,15 @@ test('blocks turn on and off, and volumes move', async () => {
   assert.equal((await settings()).live.mix[3][1].vol, 70);
   await button('Mute Music everywhere').click();
   assert.equal(await pressed('Unmute Music everywhere'), 'true');
+
+  await button('Browser to Voice chat').click();
+  assert.equal((await settings()).live.mix[4][2].on, true);
+});
+
+test('everything fits on a 1080p screen', async () => {
+  await connect();
+  const { tall, wide } = await page.evaluate(() => ({ tall: document.documentElement.scrollHeight - innerHeight, wide: document.documentElement.scrollWidth - innerWidth }));
+  assert.ok(tall <= 0 && wide <= 0, `${tall}px too tall, ${wide}px too wide`);
 });
 
 test('a volume can be dragged without jumping back', async () => {
@@ -115,6 +127,133 @@ test('right-click adjusts a cleaner, separately for each mic', async () => {
   const { clean } = (await settings()).live;
   assert.equal(clean.backup.comp.boostDb, 9);
   assert.equal(clean.voicemod.comp.boostDb, 4);
+});
+
+test('the EQ says what it does', async () => {
+  await button('EQ').click({ button: 'right' });
+  await page.getByRole('slider', { name: 'Treble' }).fill('6');
+  await page.getByText('+6 dB').waitFor();
+  await page.getByText('−2 dB').waitFor();
+  await page.getByRole('slider', { name: 'Remove rumble below' }).fill('0');
+  await page.locator('#tuner').getByText('Off').waitFor();
+  await shoot('eq');
+  assert.deepEqual((await settings()).live.clean.voicemod.eq, { on: false, lowCutHz: 0, bassDb: -2, middleDb: 0, trebleDb: 6 });
+});
+
+test('a mix can be tested before others hear it', async () => {
+  await connect();
+  const trial = (state) => page.evaluate((state) => { window.fake.levels.trial = { mix: 'stream', done: 0.5, ...state }; }, state);
+  await button('Test Stream').click();
+  await page.getByText('This records 5 seconds of what viewers get.').waitFor();
+  assert.deepEqual(await called('try_out'), [{ mix: 'stream' }]);
+  await trial({ state: 'playing' });
+  await page.getByText('This is what viewers hear.').waitFor();
+  await shoot('test');
+  await trial({ state: 'finished', verdict: 'quiet' });
+  await page.getByText('Turn up the blocks under Stream.').waitFor();
+  await button('Test again').click();
+  await page.getByText('This records 5 seconds').waitFor();
+  assert.equal((await called('try_out')).length, 2);
+  await trial({ state: 'failed', reason: 'The cable is gone.' });
+  await page.getByText('The cable is gone.').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#trial').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => window.fake.calls.some(([name]) => name === 'stop_trial'));
+});
+
+test('a warning helps, and can be ignored', async () => {
+  await connect();
+  const notice = page.locator('#notice');
+  assert.equal(await notice.isVisible(), false);
+  await change((fake) => {
+    fake.warnings = [{ key: 'echo nvidia 0 0', kind: 'echo', program: 'nvidia', channel: 0, output: 0, now: true }];
+    fake.view.settings.live.mix[0][0].on = true;
+  });
+  await page.getByText('Your voice is in your NVIDIA replays twice, because Hear myself is on.').waitFor();
+  await shoot('warning');
+  await button('Turn it off').click();
+  assert.equal((await settings()).live.mix[0][0].on, false);
+
+  await change((fake) => { fake.warnings = [{ key: 'mic', kind: 'mic', device: 'b3r Mix Stream (2- b3r Mix Stream)', better: 'USB mic', useless: true }]; });
+  await page.getByText('Windows gives apps “b3r Mix Stream” as the mic').waitFor();
+  await change((fake) => { fake.refuse = 'Windows didn’t change it.'; });
+  await button('Use your own mic').click();
+  await page.getByText('Windows didn’t change it.').waitFor();
+  await change((fake) => { fake.refuse = null; });
+  await button('Use your own mic').click();
+  await notice.waitFor({ state: 'hidden' });
+  assert.deepEqual(await called('fix_default'), [{ playback: false }, { playback: false }]);
+
+  await change((fake) => { fake.warnings = [{ key: 'app discord', kind: 'app', program: 'discord', uses: { state: 'wrong', device: 'USB mic' } }]; });
+  await page.getByText('Discord uses “USB mic” as your mic').waitFor();
+  await button('Ignore').click();
+  await notice.waitFor({ state: 'hidden' });
+  assert.deepEqual((await settings()).ignored, ['app discord']);
+});
+
+test('the setup guide shows what to choose and what is wrong', async () => {
+  await connect();
+  await change((fake) => {
+    const uses = { voicemod: { state: 'right', device: 'USB mic' }, discord: { state: 'wrong', device: 'USB mic' }, roblox: { state: 'closed' }, obs: { state: 'both', device: 'USB headset' }, nvidia: { state: 'nothing' } };
+    fake.guide = {
+      names: { mic: 'USB mic', headphones: 'USB headset', stream: 'b3r Mix Stream (b3r Mix Stream)', voice: 'b3r Mix Voice (2- b3r Mix Voice)' },
+      speakers: { device: 'b3r Mix Voice (2- b3r Mix Voice)', better: 'USB headset', useless: true },
+      mic: { device: 'USB mic', better: null, useless: false },
+      apps: Object.entries(uses).map(([program, uses]) => ({ program, uses })),
+      echoes: [{ program: 'nvidia', channel: 3, output: 2, now: false }],
+    };
+    fake.view.settings.live.mix[3][2].on = true;
+    fake.warnings = [{ key: 'app discord', kind: 'app', program: 'discord', uses: uses.discord }];
+  });
+  await button('Show me how').click();
+  const card = (program) => page.locator(`#guide-${program}`);
+  await page.locator('#guide-discord.here').getByText('Uses “USB mic”').waitFor();
+  assert.match(await card('discord').textContent(), /Input device.*b3r Mix Voice/);
+  assert.match(await card('voicemod').textContent(), /Set up right/);
+  assert.match(await card('roblox').textContent(), /Not open/);
+  assert.match(await card('obs').textContent(), /viewers hear everything twice/);
+  // It isn't recording, so this is only what would happen.
+  assert.match(await card('nvidia').textContent(), /Music would be in your NVIDIA replays twice/);
+  await shoot('guide');
+  await card('nvidia').getByRole('button', { name: 'Turn it off' }).click();
+  assert.equal((await settings()).live.mix[3][2].on, false);
+  await button('Use your headphones').click();
+  await page.locator('.step', { hasText: 'Settings > System > Sound' }).getByText('Set up right').waitFor();
+  assert.deepEqual(await called('fix_default'), [{ playback: true }]);
+  await button('Done').click();
+  assert.equal(await page.locator('#guide').isVisible(), false);
+});
+
+test('a key from GitHub brings updates', async () => {
+  await change((fake) => { fake.view.update = { state: 'noKey' }; });
+  await page.getByText('It needs a key from your GitHub once.').waitFor();
+  await button('Show me how').click();
+  await button('Open GitHub').click();
+  assert.equal((await called('open_key_page')).length, 1);
+  await shoot('update-key');
+  const key = page.getByLabel('Paste the key here.');
+  await key.fill('github_pat_wrong');
+  await button('Use this key').click();
+  await page.getByText('GitHub doesn’t know this key.').waitFor();
+  await key.fill('github_pat_right');
+  await page.keyboard.press('Enter');
+  await page.getByText('You have the newest version, 0.3.0.').waitFor();
+  assert.equal(await key.inputValue(), '', 'the key is not left on the screen');
+  assert.equal(await page.locator('#notice').isVisible(), false);
+
+  await button('Look now').click();
+  await page.getByText('Version 0.3.1 is ready.').waitFor();
+  await shoot('update-ready');
+  await button('Done').click();
+  await button('Later').click();
+  assert.equal(await page.locator('#notice').isVisible(), false);
+  // It stays within reach.
+  await button('Update to 0.3.1').click();
+  await page.evaluate(() => { window.fake.refuse = 'The update didn’t start.'; });
+  await button('Update now').click();
+  await page.getByText('The update didn’t start.').waitFor();
+  await button('Remove the key').click();
+  await button('Open GitHub').waitFor();
 });
 
 test('Voicemod stopping shows a way out', async () => {
@@ -191,10 +330,10 @@ test('one button adds the cables and starts using them', async () => {
   await page.getByText('Nothing was changed').waitFor();
   await page.evaluate(() => { window.fake.refuse = null; });
   await button('Add the cables').click();
-  await page.getByText('Now choose “b3r Mix Discord” as the input device in Discord').waitFor();
+  await page.getByText('In Discord and Roblox, choose “b3r Mix Voice” as the mic.').waitFor();
   await shoot('cables');
   assert.equal(await button('Add the cables').isVisible(), false);
-  assert.deepEqual((await settings()).devices.outputs.slice(1).map((d) => d.name), ['b3r Mix Stream (b3r Mix Stream)', 'b3r Mix Discord (b3r Mix Discord)']);
+  assert.deepEqual((await settings()).devices.outputs.slice(1).map((d) => d.name), ['b3r Mix Stream (b3r Mix Stream)', 'b3r Mix Voice (b3r Mix Voice)']);
 
   // The cables stay on offer after picking something else.
   await page.getByLabel(/^Stream mix/).selectOption({ label: 'Nothing' });
@@ -205,14 +344,21 @@ test('cables from an older version can be updated', async () => {
   await connect();
   await button('Sound setup').click();
   await button('Add the cables').click();
-  await page.getByText('Now choose “b3r Mix Discord”').waitFor();
+  await page.getByText('Your cables are ready').waitFor();
   await button('Done').click();
   await page.evaluate(() => { window.fake.cables.outdated = true; });
   await button('Sound setup').click();
-  await page.getByText('Your cables need an update').waitFor();
+  const setup = page.locator('#setup');
+  await setup.getByText('Your cables need an update').waitFor();
+  await button('Done').click();
+  // The main window says so too, and shows what to do in the other apps after.
+  await page.locator('#notice').getByText('Your cables need an update').waitFor();
   await button('Update the cables').click();
-  await page.getByText('Now choose “b3r Mix Discord”').waitFor();
-  assert.equal(await button('Update the cables').isVisible(), false);
+  await page.locator('#guide-discord').waitFor();
+  await button('Done').click();
+  assert.equal(await page.locator('#notice').isVisible(), false);
+  await button('Sound setup').click();
+  await setup.getByText('Your cables are ready').waitFor();
 });
 
 test('without Steam it says what is missing', async () => {

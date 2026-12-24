@@ -45,6 +45,8 @@ pub struct Session {
     pub app: String,
     pub id: String,
     pub level: Arc<Mutex<f32>>,
+    pub peak: f32,
+    pub muted: bool,
 }
 
 impl Session {
@@ -54,6 +56,18 @@ impl Session {
 
     pub fn set_volume(&self, volume: f32) -> bool {
         self.level.lock().map(|mut level| *level = volume).is_ok()
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn mute(&self, _: bool) -> bool {
+        false
+    }
+
+    pub fn peak(&self) -> f32 {
+        self.peak
     }
 }
 
@@ -94,6 +108,10 @@ pub mod cables {
     }
 
     pub fn give_defaults_back(_: Defaults, _: Option<DeviceRef>, _: Option<DeviceRef>) {}
+
+    pub fn use_by_default(_: DeviceRef, _: bool) -> Result<(), i32> {
+        Ok(())
+    }
 
     pub fn find(_: Cable) -> Option<Ends> {
         None

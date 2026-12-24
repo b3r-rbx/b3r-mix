@@ -1,8 +1,10 @@
 //! The running mixer together with its settings.
 
 use crate::store;
+use crate::update::{self, News};
 use b3rmix_engine::cables::{find, Cable};
 use b3rmix_engine::engine::{is_running, list_devices, Engine, Meters, Status, StreamStatus};
+use b3rmix_engine::guide::{best_default, Guide, Seen, Warning};
 use b3rmix_engine::model::{
     Action, DeviceRef, Devices, HotkeyId, Hotkeys, Input, InputSlot, MicSource, OutputSlot, Settings,
     DISCORD, MIC, MIXES,
@@ -16,7 +18,7 @@ const VOICEMOD_CHECK: Duration = Duration::from_secs(2);
 
 /// The cables that exist, with the mix that belongs in each.
 fn own_cables() -> impl Iterator<Item = (OutputSlot, DeviceRef)> {
-    [(OutputSlot::Stream, Cable::Stream), (OutputSlot::Discord, Cable::Discord)]
+    [(OutputSlot::Stream, Cable::Stream), (OutputSlot::Voice, Cable::Voice)]
         .into_iter()
         .filter_map(|(slot, cable)| Some((slot, find(cable)?.playback)))
 }
@@ -25,13 +27,32 @@ fn own_cables() -> impl Iterator<Item = (OutputSlot, DeviceRef)> {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    version: &'static str,
     settings: Settings,
     changed: bool,
-    status: Status,
-    voicemod_lost: bool,
     /// Mixes that would feed back into themselves.
     loops: [bool; MIXES],
     taken_hotkeys: Vec<HotkeyId>,
+    #[serde(flatten)]
+    now: Now,
+}
+
+/// The part that changes by itself.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Now {
+    status: Status,
+    voicemod_lost: bool,
+    notice: Option<Notice>,
+    update: News,
+}
+
+/// The most important thing that's wrong in another app or in Windows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Notice {
+    key: String,
+    #[serde(flatten)]
+    warning: Warning,
 }
 
 pub struct Mix {
@@ -42,7 +63,10 @@ pub struct Mix {
     taken_hotkeys: Vec<HotkeyId>,
     voicemod_open: bool,
     voicemod_checked: Instant,
-    shown: (Option<Status>, bool),
+    seen: Seen,
+    news: News,
+    /// What the window knows by now.
+    shown: Option<Now>,
 }
 
 impl Mix {
@@ -72,7 +96,9 @@ impl Mix {
             taken_hotkeys: Vec::new(),
             voicemod_open: is_running("voicemod"),
             voicemod_checked: Instant::now(),
-            shown: (None, false),
+            seen: Seen::default(),
+            news: if update::key::read().is_some() { News::Waiting } else { News::NoKey },
+            shown: None,
         }
     }
 
@@ -84,7 +110,7 @@ impl Mix {
         }
     }
 
-    /// Sends the stream and Discord mixes into b3r Mix's own cables.
+    /// Sends the stream and voice chat mixes into b3r Mix's own cables.
     pub fn use_cables(&mut self) {
         for (slot, device) in own_cables() {
             self.apply(Action::SetOutput { slot, device: Some(device) });
@@ -122,17 +148,63 @@ impl Mix {
         self.engine.as_ref().map(Engine::meters).unwrap_or_default()
     }
 
+    /// Records what others get to hear and plays it back.
+    pub fn try_out(&mut self, mix: OutputSlot) {
+        let output = self.settings.devices.outputs[mix as usize].as_ref();
+        let cable = output.and_then(|output| setup::other_end(output, &self.seen.list));
+        if let Some(engine) = &mut self.engine {
+            engine.try_out(mix, cable);
+        }
+    }
+
+    pub fn stop_trial(&mut self) {
+        if let Some(engine) = &mut self.engine {
+            engine.stop_trial();
+        }
+    }
+
+    /// Takes over what other programs do with the sound devices now.
+    pub fn see(&mut self, seen: Seen) {
+        self.seen = seen;
+    }
+
+    pub fn set_news(&mut self, news: News) {
+        self.news = news;
+    }
+
+    pub fn guide(&self) -> Guide {
+        Guide::new(&self.settings, &self.seen)
+    }
+
+    pub fn best_default(&self, playback: bool) -> Option<DeviceRef> {
+        best_default(&self.settings, &self.seen.list, playback)
+    }
+
+    fn notice(&self) -> Option<Notice> {
+        let warnings = self.guide().warnings().into_iter();
+        let mut all = warnings.map(|warning| Notice { key: warning.key(), warning });
+        all.find(|notice| !self.settings.ignored.contains(&notice.key))
+    }
+
+    fn now(&self) -> Now {
+        Now {
+            status: self.status(),
+            voicemod_lost: self.voicemod_lost(),
+            notice: self.notice(),
+            update: self.news.clone(),
+        }
+    }
+
     pub fn view(&mut self) -> View {
-        let status = self.status();
-        let voicemod_lost = self.voicemod_lost();
-        self.shown = (Some(status.clone()), voicemod_lost);
+        let now = self.now();
+        self.shown = Some(now.clone());
         View {
+            version: update::VERSION,
             changed: self.settings.changed(),
             loops: setup::loops(&self.settings.devices),
             settings: self.settings.clone(),
-            status,
-            voicemod_lost,
             taken_hotkeys: self.taken_hotkeys.clone(),
+            now,
         }
     }
 
@@ -145,7 +217,7 @@ impl Mix {
         if self.unsaved && store::save(&self.file, &self.settings).is_ok() {
             self.unsaved = false;
         }
-        self.shown != (Some(self.status()), self.voicemod_lost())
+        self.shown.as_ref() != Some(&self.now())
     }
 
     /// Saves and lets go of all devices before the app closes.

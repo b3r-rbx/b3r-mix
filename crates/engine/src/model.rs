@@ -1,18 +1,24 @@
 //! Everything the person can change, and the rules for changing it.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
-pub const CHANNELS: usize = 4;
+pub const CHANNELS: usize = 5;
 pub const MIXES: usize = 3;
+/// One more than there are channels, because the mic has two.
+pub const INPUTS: usize = 6;
 
 pub const MIC: usize = 0;
 pub const GAME: usize = 1;
 pub const DISCORD: usize = 2;
 pub const MUSIC: usize = 3;
+pub const BROWSER: usize = 4;
 
 pub const HEADPHONES: usize = 0;
 pub const STREAM: usize = 1;
-pub const DISCORD_MIX: usize = 2;
+/// What friends hear, in Discord or in a game.
+pub const VOICE: usize = 2;
 
 /// One sound going to one place.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,17 +71,39 @@ pub struct Compressor {
     pub boost_db: u8,
 }
 
+/// Every part is changed by up to 12 dB.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Equalizer {
+    pub on: bool,
+    /// Takes out everything deeper, such as rumble. 0 is off.
+    pub low_cut_hz: u8,
+    pub bass_db: i8,
+    pub middle_db: i8,
+    pub treble_db: i8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Cleanup {
     pub noise: Noise,
     pub gate: Gate,
+    pub eq: Equalizer,
     pub comp: Compressor,
 }
 
+impl Default for Cleanup {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
 impl Cleanup {
+    /// The values are a good start for when a part is switched on.
     const OFF: Cleanup = Cleanup {
         noise: Noise { on: false, strength: 85 },
         gate: Gate { on: false, threshold_db: -45, release_ms: 250 },
+        eq: Equalizer { on: false, low_cut_hz: 80, bass_db: -2, middle_db: 0, treble_db: 3 },
         comp: Compressor { on: false, amount: 50, boost_db: 4 },
     };
 
@@ -83,6 +111,10 @@ impl Cleanup {
         self.noise.strength = self.noise.strength.min(100);
         self.gate.threshold_db = self.gate.threshold_db.clamp(-70, -10);
         self.gate.release_ms = self.gate.release_ms.clamp(50, 1000);
+        self.eq.low_cut_hz = self.eq.low_cut_hz.min(200);
+        for db in [&mut self.eq.bass_db, &mut self.eq.middle_db, &mut self.eq.treble_db] {
+            *db = (*db).clamp(-12, 12);
+        }
         self.comp.amount = self.comp.amount.min(100);
         self.comp.boost_db = self.comp.boost_db.min(18);
         self
@@ -162,18 +194,21 @@ impl Default for Presets {
                 [c(ON, 80), c(OFF, 60), c(OFF, 40)],
                 [c(ON, 75), c(OFF, 60), c(OFF, 50)],
                 [c(ON, 40), c(OFF, 25), c(OFF, 20)],
+                [c(ON, 80), c(OFF, 60), c(OFF, 40)],
             ]),
             streaming: scene([
                 [c(OFF, 50), c(ON, 90), c(ON, 90)],
                 [c(ON, 80), c(ON, 60), c(OFF, 40)],
                 [c(ON, 75), c(ON, 60), c(OFF, 50)],
                 [c(ON, 45), c(ON, 25), c(OFF, 20)],
+                [c(ON, 80), c(ON, 60), c(OFF, 40)],
             ]),
             brb: scene([
                 [c(OFF, 50), c(OFF, 90), c(OFF, 90)],
                 [c(ON, 50), c(OFF, 60), c(OFF, 40)],
                 [c(ON, 75), c(OFF, 60), c(OFF, 50)],
                 [c(ON, 45), c(ON, 70), c(OFF, 20)],
+                [c(ON, 50), c(OFF, 60), c(OFF, 40)],
             ]),
         }
     }
@@ -248,6 +283,8 @@ pub enum Input {
     Playback(DeviceRef),
     /// One app and everything it starts, such as `Discord.exe`.
     App { exe: String },
+    /// Every web browser that isn't chosen for another channel.
+    Browsers,
     /// Every app that isn't chosen for another channel.
     Others,
 }
@@ -260,11 +297,18 @@ pub enum InputSlot {
     Game,
     Discord,
     Music,
+    Browser,
 }
 
 impl InputSlot {
-    pub const ALL: [InputSlot; 5] =
-        [InputSlot::Voicemod, InputSlot::Backup, InputSlot::Game, InputSlot::Discord, InputSlot::Music];
+    pub const ALL: [InputSlot; INPUTS] = [
+        InputSlot::Voicemod,
+        InputSlot::Backup,
+        InputSlot::Game,
+        InputSlot::Discord,
+        InputSlot::Music,
+        InputSlot::Browser,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -272,18 +316,18 @@ impl InputSlot {
 pub enum OutputSlot {
     Headphones,
     Stream,
-    Discord,
+    Voice,
 }
 
 impl OutputSlot {
-    pub const ALL: [OutputSlot; MIXES] = [OutputSlot::Headphones, OutputSlot::Stream, OutputSlot::Discord];
+    pub const ALL: [OutputSlot; MIXES] = [OutputSlot::Headphones, OutputSlot::Stream, OutputSlot::Voice];
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Devices {
     /// In the order of [`InputSlot::ALL`].
-    pub inputs: [Input; 5],
+    pub inputs: [Input; INPUTS],
     /// In the order of [`OutputSlot::ALL`].
     pub outputs: [Option<DeviceRef>; MIXES],
 }
@@ -300,6 +344,8 @@ pub struct Settings {
     pub duck: Duck,
     pub hotkeys: Hotkeys,
     pub devices: Devices,
+    /// Warnings the person doesn't want to see, by [`crate::guide::Warning::key`].
+    pub ignored: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -314,6 +360,7 @@ impl Default for Settings {
             duck: Duck { on: true, to: 35 },
             hotkeys: Hotkeys::default(),
             devices: Devices::default(),
+            ignored: BTreeSet::new(),
         }
     }
 }
@@ -333,6 +380,7 @@ pub enum Action {
     SetHotkey { id: HotkeyId, keys: String },
     SetInput { slot: InputSlot, input: Input },
     SetOutput { slot: OutputSlot, device: Option<DeviceRef> },
+    IgnoreWarning { key: String },
 }
 
 impl Settings {
@@ -372,6 +420,9 @@ impl Settings {
             }
             Action::SetInput { slot, input } => self.devices.inputs[slot as usize] = input,
             Action::SetOutput { slot, device } => self.devices.outputs[slot as usize] = device,
+            Action::IgnoreWarning { key } => {
+                self.ignored.insert(key);
+            }
         }
     }
 
@@ -381,9 +432,10 @@ impl Settings {
             GAME => InputSlot::Game,
             DISCORD => InputSlot::Discord,
             MUSIC => InputSlot::Music,
+            BROWSER => InputSlot::Browser,
             _ => return false,
         };
-        matches!(self.devices.inputs[slot as usize], Input::App { .. } | Input::Others)
+        matches!(self.devices.inputs[slot as usize], Input::App { .. } | Input::Browsers | Input::Others)
     }
 
     /// Whether anything differs from the saved preset.
@@ -393,11 +445,35 @@ impl Settings {
 
     /// Reads saved settings. Anything unreadable gives an error, never a crash.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+        let mut saved = serde_json::from_str(text)?;
+        add_browser(&mut saved);
+        serde_json::from_value(saved)
     }
 
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("settings always serialize")
+    }
+}
+
+/// Up to version 0.2 browsers were part of the game channel. Now that they have their own,
+/// they go on sounding the way they did.
+fn add_browser(saved: &mut Value) {
+    let like_game = |rows: Option<&mut Value>| {
+        if let Some(Value::Array(rows)) = rows {
+            if rows.len() == BROWSER {
+                rows.push(rows[GAME].clone());
+            }
+        }
+    };
+    for scene in ["/live", "/presets/gaming", "/presets/streaming", "/presets/brb"] {
+        like_game(saved.pointer_mut(&format!("{scene}/mix")));
+    }
+    like_game(saved.pointer_mut("/muted"));
+    if let Some(Value::Array(inputs)) = saved.pointer_mut("/devices/inputs") {
+        if inputs.len() == InputSlot::Browser as usize {
+            let heard = inputs[InputSlot::Game as usize]["kind"] == "others";
+            inputs.push(json!({ "kind": if heard { "browsers" } else { "none" } }));
+        }
     }
 }
 
@@ -456,6 +532,31 @@ mod tests {
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
         assert_eq!(Settings::from_json("{}").unwrap(), Settings::default());
         assert!(Settings::from_json("{ oops").is_err());
+    }
+
+    #[test]
+    fn settings_from_before_the_browser_channel_still_work() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old["devices"]["inputs"][InputSlot::Game as usize] = json!({ "kind": "others" });
+        old["live"]["mix"][GAME][STREAM] = json!({ "on": true, "vol": 33 });
+        old["muted"][GAME] = json!(true);
+        old["devices"]["inputs"].as_array_mut().unwrap().pop();
+        old["muted"].as_array_mut().unwrap().pop();
+        for scene in ["/live", "/presets/gaming", "/presets/streaming", "/presets/brb"] {
+            let scene = old.pointer_mut(scene).unwrap();
+            scene["mix"].as_array_mut().unwrap().pop();
+            for mic in ["voicemod", "backup"] {
+                scene["clean"][mic].as_object_mut().unwrap().remove("eq");
+            }
+        }
+
+        let new = Settings::from_json(&old.to_string()).unwrap();
+        assert_eq!(new.live.mix[BROWSER], new.live.mix[GAME]);
+        assert_eq!(new.live.mix[BROWSER][STREAM], Cell { on: true, vol: 33 });
+        assert_eq!(new.muted, [false, true, false, false, true]);
+        assert_eq!(new.devices.inputs[InputSlot::Browser as usize], Input::Browsers);
+        assert_eq!(new.live.clean, Settings::default().live.clean);
+        assert_eq!(new.presets, Settings::default().presets);
     }
 
     #[test]
