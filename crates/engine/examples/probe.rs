@@ -1,0 +1,149 @@
+//! Tries the engine on real devices from the command line.
+//!
+//!     probe list
+//!     probe tone <playback device> <hz> <volume 0-1> <seconds>
+//!     probe listen <recording|playback|app> <device or exe> <seconds> <hz>...
+//!     probe run <settings.json> <seconds>
+//!
+//! `listen` prints how strong each tone is and how often the sound broke up.
+
+use b3rmix_engine::backend::{self, Failure, Run};
+use b3rmix_engine::engine::{self, Engine};
+use b3rmix_engine::model::{DeviceRef, Input, Settings};
+use b3rmix_engine::puller::Puller;
+use b3rmix_engine::ring::Ring;
+use b3rmix_engine::{Frame, SAMPLE_RATE};
+use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        ["list"] => {
+            let list = engine::list_devices()?;
+            println!("{}", serde_json::to_string_pretty(&list).unwrap());
+            Ok(())
+        }
+        ["tone", name, hz, volume, seconds] => tone(name, number(hz)?, number(volume)?, number(seconds)?),
+        ["listen", kind, name, seconds, ref tones @ ..] => {
+            let device = DeviceRef { id: String::new(), name: name.into() };
+            let input = match kind {
+                "recording" => Input::Recording(device),
+                "playback" => Input::Playback(device),
+                "app" => Input::App { exe: name.into() },
+                _ => return Err(format!("can't listen to a {kind}")),
+            };
+            let tones = tones.iter().map(|t| number(t)).collect::<Result<Vec<_>, _>>()?;
+            listen(input, number(seconds)?, &tones)
+        }
+        ["run", file, seconds] => run(file, number(seconds)?),
+        _ => Err("use: probe list | tone | listen | run".into()),
+    }
+}
+
+fn number(text: &str) -> Result<f64, String> {
+    text.parse().map_err(|_| format!("{text} is not a number"))
+}
+
+fn explain(failure: Failure) -> String {
+    match failure {
+        Failure::Missing => "not found or gone".into(),
+        Failure::Failed(reason) => reason,
+    }
+}
+
+fn tone(name: &str, hz: f64, volume: f64, seconds: f64) -> Result<(), String> {
+    let ring = Arc::new(Ring::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let (ring, stop) = (ring.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut made = 0u64;
+            while start.elapsed().as_secs_f64() < seconds {
+                let due = (start.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as u64 + 480;
+                let frames: Vec<Frame> = (made..due)
+                    .map(|n| [((n as f64 * hz / SAMPLE_RATE as f64 * TAU).sin() * volume) as f32; 2])
+                    .collect();
+                ring.push(&frames);
+                made = due;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+    backend::prepare_audio_thread();
+    let device = DeviceRef { id: String::new(), name: name.into() };
+    backend::render(&device, &mut Puller::new(ring), &Run { stop: &stop, started: &|| {} }).map_err(explain)
+}
+
+fn listen(input: Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
+    let ring = Ring::default();
+    let stop = AtomicBool::new(false);
+    let mut frames = Vec::new();
+    std::thread::scope(|scope| {
+        let stream = scope.spawn(|| {
+            backend::prepare_audio_thread();
+            backend::capture(&input, &ring, &Run { stop: &stop, started: &|| {} }).map_err(explain)
+        });
+        let start = Instant::now();
+        while start.elapsed().as_secs_f64() < seconds && !stream.is_finished() {
+            std::thread::sleep(Duration::from_millis(20));
+            ring.pop_into(&mut frames, usize::MAX);
+        }
+        stop.store(true, Ordering::Relaxed);
+        stream.join().expect("the stream thread ends")
+    })?;
+
+    // Leave out the start, where fades are still settling.
+    let frames = &frames[frames.len().min(SAMPLE_RATE as usize / 2)..];
+    let mut report = serde_json::Map::new();
+    report.insert("frames".into(), frames.len().into());
+    for &hz in tones {
+        report.insert(format!("{hz}"), round(strength(frames, hz)).into());
+    }
+    // In each 20 ms piece, the first tone should be as strong as it is overall.
+    if let Some(&hz) = tones.first() {
+        let whole = strength(frames, hz);
+        let pieces: Vec<f64> = frames.chunks_exact(960).map(|p| strength(p, hz)).collect();
+        let broken = pieces.iter().filter(|p| **p < whole * 0.7).count();
+        report.insert("broken".into(), broken.into());
+        report.insert("pieces".into(), pieces.len().into());
+    }
+    println!("{}", serde_json::Value::Object(report));
+    Ok(())
+}
+
+/// The amplitude of one frequency.
+fn strength(frames: &[Frame], hz: f64) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (n, frame) in frames.iter().enumerate() {
+        let angle = n as f64 * hz / SAMPLE_RATE as f64 * TAU;
+        re += frame[0] as f64 * angle.cos();
+        im += frame[0] as f64 * angle.sin();
+    }
+    2.0 * (re * re + im * im).sqrt() / frames.len().max(1) as f64
+}
+
+fn round(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
+fn run(file: &str, seconds: f64) -> Result<(), String> {
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let settings = Settings::from_json(&text).map_err(|e| e.to_string())?;
+    let engine = Engine::start(&settings);
+    let start = Instant::now();
+    while start.elapsed().as_secs_f64() < seconds {
+        std::thread::sleep(Duration::from_secs(1));
+        println!(
+            "{} {}",
+            serde_json::to_string(&engine.status()).unwrap(),
+            serde_json::to_string(&engine.meters()).unwrap()
+        );
+    }
+    Ok(())
+}
