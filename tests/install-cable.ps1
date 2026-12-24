@@ -17,9 +17,10 @@ Get-ChildItem $folder -Filter *.cat | ForEach-Object {
 $store.Close()
 
 $setup = Start-Process (Join-Path $folder 'VBCABLE_Setup_x64.exe') '-i', '-h' -WorkingDirectory $folder -PassThru
-if (-not $setup.WaitForExit(90000)) { $setup.Kill(); Write-Output 'The setup did not finish in time.' }
+if ($setup.WaitForExit(90000)) { Write-Output "The setup ended with code $($setup.ExitCode)." }
+else { $setup.Kill(); Write-Output 'The setup did not finish in time.' }
 
-Start-Service AudioEndpointBuilder, Audiosrc
+Start-Service AudioEndpointBuilder, Audiosrv
 for ($i = 0; $i -lt 20; $i++) {
     $found = Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue
     if ($found) { break }

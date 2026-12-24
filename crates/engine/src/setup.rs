@@ -45,11 +45,19 @@ pub fn loops(devices: &Devices) -> [bool; MIXES] {
     })
 }
 
-/// Whether two names are the ends of one virtual cable, such as "CABLE Input
-/// (VB-Audio Virtual Cable)" and "CABLE Output (VB-Audio Virtual Cable)".
+/// Whether two names are the ends of one virtual cable, such as "Speakers (VB-Audio
+/// Virtual Cable)" and "CABLE Output (VB-Audio Virtual Cable)".
+///
+/// The part in brackets names the driver. Drivers with several cables number them in
+/// front of it, as in "Line 2 (Virtual Audio Cable)".
 fn same_cable(playback: &str, recording: &str) -> bool {
-    let plain = |name: &str| name.to_lowercase().replacen("input", "", 1).replacen("output", "", 1);
-    is_virtual(playback) && plain(playback) == plain(recording)
+    let cable = |name: &str| {
+        let name = name.to_lowercase().replace("16 ch", "");
+        let (front, driver) = name.split_once('(')?;
+        let number: String = front.chars().filter(char::is_ascii_digit).collect();
+        Some((number, driver.to_string()))
+    };
+    is_virtual(playback) && cable(playback).is_some() && cable(playback) == cable(recording)
 }
 
 #[cfg(test)]
@@ -103,5 +111,17 @@ mod tests {
         devices.inputs[3] = Input::Recording(device("CABLE Output (VB-Audio Virtual Cable)"));
         devices.inputs[4] = Input::Playback(device("Headset (WH-1000XM4)"));
         assert_eq!(loops(&devices), [true, false, true]);
+    }
+
+    #[test]
+    fn knows_the_two_ends_of_a_cable() {
+        let output = "CABLE Output (VB-Audio Virtual Cable)";
+        assert!(same_cable("CABLE Input (VB-Audio Virtual Cable)", output));
+        assert!(same_cable("Speakers (VB-Audio Virtual Cable)", output));
+        assert!(same_cable("CABLE In 16 Ch (VB-Audio Virtual Cable)", output));
+        assert!(same_cable("Line 1 (Virtual Audio Cable)", "Line 1 (Virtual Audio Cable)"));
+        assert!(!same_cable("Line 1 (Virtual Audio Cable)", "Line 2 (Virtual Audio Cable)"));
+        assert!(!same_cable("CABLE-A Input (VB-Audio Cable A)", "CABLE-B Output (VB-Audio Cable B)"));
+        assert!(!same_cable("Speakers (Realtek(R) Audio)", "Microphone (Realtek(R) Audio)"));
     }
 }

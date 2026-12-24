@@ -21,7 +21,7 @@ const TONE = join(temp, 'fake-game.exe');
 const SETTINGS = join(process.env.APPDATA, 'com.b3r.mix', 'settings.json');
 const shots = process.env.SCREENSHOTS;
 
-let app, browser, page, tone;
+let app, browser, page, tone, cable;
 
 const probe = async (...args) => JSON.parse((await run(PROBE, args.map(String))).stdout);
 /** Only what b3r Mix itself plays, without the tone that plays beside it. */
@@ -63,7 +63,9 @@ before(async () => {
   await rm(SETTINGS, { force: true });
   await mkdir(temp, { recursive: true });
   await copyFile(PROBE, TONE);
-  tone = spawn(TONE, ['tone', 'CABLE Input (VB-Audio Virtual Cable)', '700', '0.2', '600'], { stdio: 'inherit' });
+  const { playback } = await probe('list');
+  cable = playback.find(({ name }) => /VB-Audio Virtual Cable/.test(name) && !/16/.test(name)).name;
+  tone = spawn(TONE, ['tone', cable, '700', '0.2', '600'], { stdio: 'inherit' });
   await open();
 });
 after(async () => {
@@ -82,7 +84,7 @@ test('hears a recording device', async () => {
 
 test('hears one app and sends it to the stream, without gaps', async () => {
   await choose(/^Game/, 'Fake-game');
-  await choose(/^Stream mix/, 'CABLE Input');
+  await choose(/^Stream mix/, cable);
   await page.locator('.choice', { hasText: 'Stream mix' }).getByText('Connected', { exact: true }).waitFor();
   await sleep(2000);
   await shoot('live-setup');
@@ -97,7 +99,7 @@ test('hears one app and sends it to the stream, without gaps', async () => {
 test('adds little delay', async () => {
   const beeper = join(temp, 'fake-beeper.exe');
   await copyFile(PROBE, beeper);
-  const beeps = spawn(beeper, ['beep', 'CABLE Input (VB-Audio Virtual Cable)', '30'], { stdio: 'inherit' });
+  const beeps = spawn(beeper, ['beep', cable, '30'], { stdio: 'inherit' });
   await sleep(1500);
   await button('Sound setup').click();
   await choose(/^Music/, 'Fake-beeper');
