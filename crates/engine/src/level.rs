@@ -5,7 +5,7 @@
 //! app. The sound Windows hands over for the stream already has that volume in it,
 //! so it is undone there. Windows counts with fractions, so nothing gets lost.
 
-use crate::{db_to_gain, gain_to_db, Frame, SAMPLE_RATE};
+use crate::{db_to_gain, gain_to_db, Frame};
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -14,21 +14,23 @@ use std::time::{Duration, Instant};
 pub const QUIETEST: f32 = 0.0003;
 /// How often the volume moves while it is on its way.
 pub const STEP: Duration = Duration::from_millis(10);
-/// How far it moves each time. In small steps, a moment of doubt about when Windows
-/// made one of them can't be heard.
-const STEP_DB: f32 = 1.5;
+/// How far it moves each time while the sound is also in another mix. In small steps, a
+/// moment of doubt about when Windows made one of them can't be heard there.
+pub const GENTLE_DB: f32 = 0.75;
+/// How far it moves while it's only in the headphones.
+pub const QUICK_DB: f32 = 4.0;
 /// No app plays this far over full scale.
 const TOO_LOUD: f32 = 1.5;
 const KEEP: Duration = Duration::from_millis(500);
 
-/// The next volume on the way to `target`.
-pub fn toward(now: f32, target: f32) -> f32 {
+/// The next volume on the way to `target`, at most `step_db` further.
+pub fn toward(now: f32, target: f32, step_db: f32) -> f32 {
     let target = target.max(QUIETEST);
     let way = gain_to_db(target) - gain_to_db(now);
-    if way.abs() <= STEP_DB {
+    if way.abs() <= step_db {
         target
     } else {
-        now * db_to_gain(STEP_DB.copysign(way))
+        now * db_to_gain(step_db.copysign(way))
     }
 }
 
@@ -63,29 +65,6 @@ impl Track {
     }
 }
 
-/// Works out when Windows mixed each packet of sound. It does so at a steady pace, but
-/// on a busy PC some packets arrive late.
-#[derive(Default)]
-pub struct PacketClock(Option<Instant>);
-
-impl PacketClock {
-    /// Packets that are this late don't belong to the same stretch of sound.
-    const LOST: Duration = Duration::from_millis(40);
-    /// Follows the clock of the device, which is never quite as fast as this one.
-    const FOLLOW: f64 = 0.002;
-
-    /// When this packet would have arrived without any delay on the way.
-    pub fn arrived(&mut self, now: Instant, frames: usize) -> Instant {
-        let length = Duration::from_secs_f64(frames as f64 / SAMPLE_RATE as f64);
-        let time = match self.0.map(|last| last + length) {
-            Some(due) if due <= now && now - due < Self::LOST => due + (now - due).mul_f64(Self::FOLLOW),
-            _ => now,
-        };
-        self.0 = Some(time);
-        time
-    }
-}
-
 /// The volume at some moment.
 fn at(points: &VecDeque<(Instant, f32)>, time: Instant) -> f32 {
     let after = points.partition_point(|(t, _)| *t <= time);
@@ -107,13 +86,13 @@ mod tests {
         let mut level = 1.0;
         let mut steps = 0;
         while level != QUIETEST {
-            let next = toward(level, 0.0);
-            assert!(next < level && gain_to_db(level / next) < STEP_DB + 0.01);
+            let next = toward(level, 0.0, GENTLE_DB);
+            assert!(next < level && gain_to_db(level / next) < GENTLE_DB + 0.01);
             level = next;
             steps += 1;
         }
-        assert!(STEP * steps < Duration::from_millis(600), "took {steps} steps");
-        assert_eq!(toward(0.5, 0.49), 0.49);
+        assert!(STEP * steps < Duration::from_millis(1000), "took {steps} steps");
+        assert_eq!(toward(0.5, 0.49, GENTLE_DB), 0.49);
     }
 
     /// What Windows hands over while a full tone is turned down, and up again later.
@@ -124,7 +103,7 @@ mod tests {
         track.push(begin, level);
         let mut levels = vec![level];
         for step in 1..100u32 {
-            level = toward(level, if step < 50 { 0.001 } else { 1.0 });
+            level = toward(level, if step < 50 { 0.001 } else { 1.0 }, GENTLE_DB);
             levels.push(level);
         }
         let mut heard = Vec::new();
@@ -148,36 +127,9 @@ mod tests {
 
     #[test]
     fn being_a_little_wrong_about_the_time_is_no_disaster() {
-        let heard = undone(Duration::from_millis(8));
+        let heard = undone(Duration::from_millis(15));
         let off = heard.iter().map(|s| gain_to_db(s / 0.5).abs()).fold(0.0, f32::max);
-        assert!(off < 2.1, "{off} dB off at the most");
-    }
-
-    #[test]
-    fn late_packets_keep_their_time() {
-        let start = Instant::now();
-        let packet = Duration::from_millis(10);
-        let mut clock = PacketClock::default();
-        for n in 0..300u32 {
-            let due = start + packet * n;
-            // Every tenth packet is held up, and the next ones come right behind it.
-            let late = Duration::from_millis([25, 15, 5, 0, 0, 0, 0, 0, 0, 0][n as usize % 10]);
-            let off = clock.arrived(due + late, 480).saturating_duration_since(due);
-            assert!(n < 10 || off < Duration::from_millis(1), "packet {n} is {off:?} off");
-        }
-        // The app paused, so everything starts over.
-        let later = start + Duration::from_secs(9);
-        assert_eq!(clock.arrived(later, 480), later);
-    }
-
-    #[test]
-    fn a_slower_device_clock_is_followed() {
-        let start = Instant::now();
-        let mut clock = PacketClock::default();
-        for n in 0..60_000u32 {
-            let now = start + Duration::from_micros(10_002) * n;
-            assert!(now - clock.arrived(now, 480) < Duration::from_millis(2));
-        }
+        assert!(off < 1.6, "{off} dB off at the most");
     }
 
     #[test]

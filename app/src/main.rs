@@ -73,9 +73,11 @@ fn cables() -> Cables {
 /// Makes b3r Mix's own cables, after Windows asked for permission, and uses them.
 #[tauri::command(async)]
 fn add_cables(shared: State<Shared>) -> Result<View, String> {
+    let defaults = cables::defaults();
     cables::as_administrator(ADD_CABLES).map_err(CableError::text)?;
     let mut mix = shared.lock();
     mix.use_cables();
+    cables::give_defaults_back(defaults, mix.devices());
     Ok(mix.view())
 }
 

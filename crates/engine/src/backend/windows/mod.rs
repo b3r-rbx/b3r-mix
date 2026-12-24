@@ -6,7 +6,6 @@ pub use volumes::{Session, Sessions};
 use super::{Failure, Run};
 use crate::apps::Process;
 use crate::engine::{AppInfo, DeviceInfo, DeviceList};
-use crate::level::PacketClock;
 use crate::model::{DeviceRef, Input};
 use crate::puller::Puller;
 use crate::ring::Ring;
@@ -17,6 +16,7 @@ use wasapi::{
     AudioClient, Device, DeviceEnumerator, DeviceState, Direction, SampleType, StreamMode, WasapiError,
     WaveFormat,
 };
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -34,11 +34,12 @@ const RENDER_BUFFER: i64 = 30 * MS;
 const RENDER_SPARE: usize = SAMPLE_RATE as usize * 5 / 1000;
 /// How often a waiting thread looks up to see whether it should stop.
 const WAIT_MS: u32 = 100;
-/// How long ago Windows gave a packet of an app's sound its volume, when it gets here.
-/// The first frame with a new volume was 31 to 44 ms behind the change on Windows Server
-/// 2025. That is this time, less the 10 ms of the packet, plus up to 10 ms of waiting
-/// for the next one.
-const APP_AGE: Duration = Duration::from_millis(39);
+/// How long before the time stamp of a packet of an app's sound Windows gave it its
+/// volume. Measured as 27 to 34 ms on Windows Server 2025, and always the same while one
+/// stream runs.
+const VOLUME_BEFORE_STAMP: Duration = Duration::from_millis(31);
+/// How long after its time stamp a packet gets here.
+const USUAL_AGE: Duration = Duration::from_millis(10);
 
 const NOT_FOUND: u32 = 0x8007_0490;
 const ACCESS_DENIED: u32 = 0x8007_0005;
@@ -97,21 +98,39 @@ pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
         Input::Playback(device) => find_device(device, Direction::Render)?.get_iaudioclient()?,
         Input::None | Input::App { .. } | Input::Others => return Ok(()),
     };
-    read(client, run, |frames| ring.push(frames))
+    read(client, run, |frames, _| ring.push(frames))
 }
 
 /// Takes in the sound of one app and everything it started, at the volume Windows
-/// plays it. Also tells when Windows mixed each part.
+/// plays it. Also tells when Windows gave each part that volume.
 pub fn listen(pid: u32, run: &Run, mut heard: impl FnMut(&mut [Frame], Instant)) -> Result<(), Failure> {
     let client = AudioClient::new_application_loopback_client(pid, true)?;
-    let mut clock = PacketClock::default();
-    read(client, run, |frames| {
-        let arrived = clock.arrived(Instant::now(), frames.len());
-        heard(frames, arrived.checked_sub(APP_AGE).unwrap_or(arrived));
+    read(client, run, |frames, stamp| {
+        let now = Instant::now();
+        // Packets can arrive late on a busy PC, but their time stamps stay right.
+        let age = stamp.and_then(|stamp| Some(Duration::from_nanos(clock().checked_sub(stamp)? * 100)));
+        let age = age.filter(|age| *age < Duration::from_secs(1)).unwrap_or(USUAL_AGE);
+        heard(frames, now.checked_sub(age + VOLUME_BEFORE_STAMP).unwrap_or(now));
     })
 }
 
-fn read(mut client: AudioClient, run: &Run, mut heard: impl FnMut(&mut [Frame])) -> Result<(), Failure> {
+/// The clock Windows stamps sound with, in units of 100 ns.
+fn clock() -> u64 {
+    let (mut now, mut a_second) = (0, 0);
+    // Neither fails on any Windows since XP.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut a_second);
+    }
+    (now as u128 * 10_000_000 / a_second.max(1) as u128) as u64
+}
+
+/// Hands over each packet with its time stamp, if it has one.
+fn read(
+    mut client: AudioClient,
+    run: &Run,
+    mut heard: impl FnMut(&mut [Frame], Option<u64>),
+) -> Result<(), Failure> {
     let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: CAPTURE_BUFFER };
     client.initialize_client(&format(), Direction::Capture, mode, None)?;
     let event = client.set_get_eventhandle()?;
@@ -132,10 +151,11 @@ fn read(mut client: AudioClient, run: &Run, mut heard: impl FnMut(&mut [Frame]))
             if bytes.len() < waiting * FRAME_BYTES {
                 bytes.resize(waiting * FRAME_BYTES, 0);
             }
-            let (count, _) = reader.read_from_device(&mut bytes)?;
+            let (count, info) = reader.read_from_device(&mut bytes)?;
             frames.clear();
             frames.extend(bytes[..count as usize * FRAME_BYTES].chunks_exact(FRAME_BYTES).map(to_frame));
-            heard(&mut frames);
+            let stamp = (info.timestamp > 0 && !info.flags.timestamp_error).then_some(info.timestamp);
+            heard(&mut frames, stamp);
         }
     }
     let _ = client.stop_stream();

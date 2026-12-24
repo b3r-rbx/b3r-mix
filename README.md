@@ -33,6 +33,9 @@ the signed audio driver that b3r Mix's own cables run on.
 5. In OBS, add an Audio Input Capture and choose **b3r Mix Stream**. Turn off OBS's own
    Desktop Audio and Mic, or viewers hear everything twice.
 
+Other recorders, such as NVIDIA Instant Replay, record your apps themselves. Give them
+**b3r Mix Discord** as their microphone, never **b3r Mix Stream**, or everything echoes.
+
 In the Windows sound settings, under Communications, choose "Do nothing", or Windows
 lowers other sounds during calls.
 
@@ -53,7 +56,8 @@ them back when you close it. Uninstalling b3r Mix also takes its cables away.
 
 The cables are extra copies of the "Steam Streaming Microphone" driver under b3r Mix's
 name. Windows only loads drivers signed by Microsoft, and that one is. It is used from
-where Steam put it and isn't part of this repository.
+where Steam put it and isn't part of this repository. The driver also adds a silent device
+for Steam itself, which b3r Mix takes away again unless Steam was already using it.
 
 Settings are kept in `%APPDATA%\com.b3r.mix\settings.json`.
 

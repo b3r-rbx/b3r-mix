@@ -71,6 +71,7 @@ impl Sessions {
 
 pub mod cables {
     use crate::cables::{Cable, CableError, Ends};
+    use crate::model::DeviceRef;
     use std::path::PathBuf;
 
     pub fn driver_file() -> Option<PathBuf> {
@@ -84,6 +85,15 @@ pub mod cables {
     pub fn remove() -> Result<(), CableError> {
         Ok(())
     }
+
+    #[derive(Default)]
+    pub struct Defaults;
+
+    pub fn defaults() -> Defaults {
+        Defaults
+    }
+
+    pub fn give_defaults_back(_: Defaults, _: Option<DeviceRef>, _: Option<DeviceRef>) {}
 
     pub fn find(_: Cable) -> Option<Ends> {
         None

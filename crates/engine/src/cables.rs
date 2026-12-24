@@ -2,7 +2,9 @@
 //! apps. How they are made is in the Windows part of [`crate::backend`].
 
 use crate::backend::cables as backend;
-use crate::model::DeviceRef;
+use crate::engine::{list_devices, DeviceInfo, DeviceList};
+use crate::model::{DeviceRef, Devices, Input, InputSlot, OutputSlot};
+use crate::setup::real_device;
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,12 +16,17 @@ pub enum Cable {
 impl Cable {
     pub const ALL: [Cable; 2] = [Cable::Stream, Cable::Discord];
 
-    /// What other apps show. Windows adds the name of the driver behind it.
+    /// What other apps show. Windows can add a number.
     pub fn name(self) -> &'static str {
         match self {
             Cable::Stream => "b3r Mix Stream",
             Cable::Discord => "b3r Mix Discord",
         }
+    }
+
+    /// Whether both parts of a device's name, "Microphone (Driver)", say what it is.
+    fn is_clear(self, device: &str) -> bool {
+        device.matches(self.name()).count() == 2
     }
 }
 
@@ -37,6 +44,9 @@ pub struct Cables {
     /// The driver they run on comes with Steam.
     pub steam: bool,
     pub ready: bool,
+    /// Making them again would help: version 0.2.0 gave them names that not every app
+    /// shows, and could leave Windows with a default mic that nobody can use.
+    pub outdated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,10 +111,46 @@ pub fn find(cable: Cable) -> Option<Ends> {
 }
 
 pub fn state() -> Cables {
-    Cables {
-        steam: backend::driver_file().is_some(),
-        ready: Cable::ALL.into_iter().all(|cable| find(cable).is_some()),
+    let ends = Cable::ALL.map(|cable| Some((cable, find(cable)?.recording.name)));
+    let ready = ends.iter().all(Option::is_some);
+    let unclear = ends.iter().flatten().any(|(cable, name)| !cable.is_clear(name));
+    let outdated = ready && (unclear || list_devices().is_ok_and(|list| lost_mic(&list)));
+    Cables { steam: backend::driver_file().is_some(), ready, outdated }
+}
+
+/// Whether Windows uses a mic by default that nobody can use, although there is another.
+fn lost_mic(list: &DeviceList) -> bool {
+    let poor = |d: &DeviceInfo| d.is_default && is_poor_default(&d.name, false);
+    list.recording.iter().any(poor) && real_device(&list.recording).is_some()
+}
+
+/// Whether this can't be what someone wants as their usual device: the silent one that
+/// comes with Steam's driver, the stream as a mic, or a cable as headphones. Using the
+/// Discord cable as the usual mic is fine, because it carries your voice.
+pub fn is_poor_default(name: &str, playback: bool) -> bool {
+    if name.starts_with(Cable::Discord.name()) {
+        return playback;
     }
+    name.starts_with(Cable::Stream.name()) || name.to_lowercase().contains("steam streaming microphone")
+}
+
+/// What Windows used by default at some moment.
+pub use backend::Defaults;
+
+pub fn defaults() -> Defaults {
+    backend::defaults()
+}
+
+/// Puts the default devices back to what they were `before`, or to the person's own mic
+/// and headphones if that was a device nobody can use.
+pub fn give_defaults_back(before: Defaults, devices: &Devices) {
+    let list = list_devices().unwrap_or_default();
+    let mic = match &devices.inputs[InputSlot::Backup as usize] {
+        Input::Recording(mic) if list.recording.iter().any(|d| d.id == mic.id) => Some(mic.clone()),
+        _ => real_device(&list.recording),
+    };
+    let headphones = devices.outputs[OutputSlot::Headphones as usize].clone();
+    backend::give_defaults_back(before, mic, headphones.or_else(|| real_device(&list.playback)));
 }
 
 /// Starts this program again with administrator rights, which Windows asks the person
@@ -119,6 +165,33 @@ pub fn as_administrator(arguments: &str) -> Result<(), CableError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_default_mic_nobody_can_use_is_noticed() {
+        let list = |default: &str, other: &str| DeviceList {
+            recording: vec![
+                DeviceInfo { id: "1".into(), name: default.into(), is_default: true },
+                DeviceInfo { id: "2".into(), name: other.into(), is_default: false },
+            ],
+            ..DeviceList::default()
+        };
+        const REAL: &str = "Headset Microphone (Arctis 7 Chat)";
+        assert!(lost_mic(&list("Microphone (Steam Streaming Microphone)", REAL)));
+        assert!(lost_mic(&list("b3r Mix Stream (3- b3r Mix Stream)", REAL)));
+        assert!(!lost_mic(&list("b3r Mix Discord (2- Steam Streaming Microphone)", REAL)));
+        assert!(!lost_mic(&list("Microphone (Voicemod Virtual Audio Device (WDM))", REAL)));
+        assert!(!lost_mic(&list(
+            "Microphone (Steam Streaming Microphone)",
+            "b3r Mix Discord (b3r Mix Discord)"
+        )));
+        assert!(is_poor_default("b3r Mix Discord (b3r Mix Discord)", true), "as headphones");
+    }
+
+    #[test]
+    fn names_from_the_first_version_are_not_clear() {
+        assert!(Cable::Stream.is_clear("b3r Mix Stream (3- b3r Mix Stream)"));
+        assert!(!Cable::Stream.is_clear("b3r Mix Stream (3- Steam Streaming Microphone)"));
+    }
 
     #[test]
     fn errors_survive_the_trip_as_a_number() {

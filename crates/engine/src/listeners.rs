@@ -4,9 +4,9 @@
 use crate::apps::{self, Share};
 use crate::backend::{self, Session, Sessions};
 use crate::engine::{lock, spawn, Shared, StreamStatus, Worker};
-use crate::level::{self, Track, QUIETEST, STEP};
+use crate::level::{self, Track, GENTLE_DB, QUICK_DB, QUIETEST, STEP};
 use crate::mixer::{volume_gain, INPUTS};
-use crate::model::{Settings, HEADPHONES, MUSIC};
+use crate::model::{Settings, HEADPHONES, MIXES, MUSIC};
 use crate::ring::Ring;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -89,7 +89,8 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
             }
 
             for (slot, channel) in channels.iter_mut().enumerate() {
-                let next = level::toward(channel.level, wanted(slot, &settings, shared.duck_gain()));
+                let step = if heard_elsewhere(slot, &settings) { GENTLE_DB } else { QUICK_DB };
+                let next = level::toward(channel.level, wanted(slot, &settings, shared.duck_gain()), step);
                 if next != channel.level {
                     channel.level = next;
                     volumes.set(slot, next);
@@ -125,10 +126,23 @@ pub fn put_back(file: PathBuf) {
     let _ = done.join();
 }
 
+/// The channel an input that can be an app belongs to. Both mics share the first one,
+/// and neither is an app that plays to you.
+fn channel_of(slot: usize) -> Option<usize> {
+    slot.checked_sub(1).filter(|channel| *channel > 0)
+}
+
+/// Whether the stream or Discord gets this sound too.
+fn heard_elsewhere(slot: usize, settings: &Settings) -> bool {
+    channel_of(slot).is_some_and(|channel| {
+        let on = |mix: usize| mix != HEADPHONES && settings.live.mix[channel][mix].on;
+        !settings.muted[channel] && (0..MIXES).any(on)
+    })
+}
+
 /// How loud a channel should be in the headphones.
 fn wanted(slot: usize, settings: &Settings, duck_gain: f32) -> f32 {
-    // Both mics share the first channel, and neither is an app that plays to you.
-    let Some(channel) = slot.checked_sub(1).filter(|c| *c > 0) else { return 1.0 };
+    let Some(channel) = channel_of(slot) else { return 1.0 };
     let cell = settings.live.mix[channel][HEADPHONES];
     let gain = if cell.on && !settings.muted[channel] { volume_gain(cell.vol) } else { 0.0 };
     if channel == MUSIC {

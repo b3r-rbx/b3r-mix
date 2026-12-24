@@ -3,13 +3,17 @@
 //! Windows only accepts sound drivers that Microsoft has signed. Steam brings one, a
 //! "Steam Streaming Microphone": whatever plays into it comes out as a mic. Windows
 //! can run several copies of a driver, so b3r Mix makes its own copies under its own
-//! name. The one Steam uses stays as it is.
+//! name.
+//!
+//! Installing the driver also adds a device for Steam itself. It does nothing until
+//! Steam streams a game, but Windows can make it the default mic, so it goes away again
+//! unless Steam had put it there already.
 //!
 //! The driver passes bytes on without looking at them, so both ends of a cable need
 //! the same format, and it starts out 30 dB too loud.
 
 use super::volumes::take;
-use crate::cables::{Cable, CableError, Ends};
+use crate::cables::{is_poor_default, Cable, CableError, Ends};
 use crate::model::DeviceRef;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
@@ -17,7 +21,8 @@ use std::time::{Duration, Instant};
 use windows::core::{interface, w, IUnknown, IUnknown_Vtbl, Result, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_DeviceDesc;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Devices::Properties::DEVPKEY_Device_FirstInstallDate;
+use windows::Win32::Foundation::{CloseHandle, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0_0};
@@ -34,6 +39,14 @@ const MEDIA: GUID = GUID::from_u128(0x4d36e96c_e325_11ce_bfc1_08002be10318);
 /// How Device Manager shows them.
 const MAKER: &str = "b3r Mix";
 const APPEAR: Duration = Duration::from_secs(20);
+/// The device that the driver adds for Steam.
+const FOR_STEAM: &str = "STEAMSTREAMINGMICROPHONE";
+const FOR_STEAM_APPEARS: Duration = Duration::from_secs(5);
+/// Windows can change the default devices for a while after new ones appear.
+const CALM: Duration = Duration::from_secs(2);
+const CALM_AT_LAST: Duration = Duration::from_secs(10);
+/// Devices from one installation are this close together.
+const TOGETHER: Duration = Duration::from_secs(120);
 
 /// Windows adds a number, as in `ROOT\B3RMIXSTREAM\0000`.
 fn device_name(cable: Cable) -> &'static str {
@@ -59,43 +72,98 @@ pub fn driver_file() -> Option<PathBuf> {
     Some(PathBuf::from(folder).join(DRIVER_FILE)).filter(|file| file.exists())
 }
 
+/// Also brings cables from an older version up to date.
 pub fn create() -> std::result::Result<(), CableError> {
     let _ = wasapi::initialize_mta();
     let driver = driver_file().ok_or(CableError::NoSteam)?;
     unsafe {
-        let defaults = Defaults::remember()?;
-        for cable in Cable::ALL {
-            if !exists(cable) {
-                add_device(cable)?;
+        let mut defaults = Defaults::remember()?;
+        defaults.0.retain(|default| default.is_wanted());
+        let steam_has_it = exists(FOR_STEAM);
+        let ends = || Cable::ALL.map(|cable| endpoints(cable).ok().flatten());
+        let mut found = ends();
+        // Installing the driver again would make them new devices, and Discord and OBS
+        // would lose sight of the ones they use.
+        if found.iter().any(Option::is_none) {
+            for cable in Cable::ALL {
+                if !exists(device_name(cable)) {
+                    add_device(cable)?;
+                }
             }
-        }
-        install_driver(&driver.to_string_lossy())?;
+            install_driver(&driver.to_string_lossy())?;
 
-        // Windows needs a moment to turn them into sound devices.
-        let start = Instant::now();
-        let found = loop {
-            let found = Cable::ALL.map(|cable| endpoints(cable).ok().flatten());
-            if found.iter().all(Option::is_some) || start.elapsed() > APPEAR {
-                break found;
+            // Windows needs a moment to turn them into sound devices.
+            let start = Instant::now();
+            while found.iter().any(Option::is_none) && start.elapsed() < APPEAR {
+                std::thread::sleep(Duration::from_millis(250));
+                found = ends();
             }
-            std::thread::sleep(Duration::from_millis(250));
-        };
-        // A new device can become the default all by itself.
-        let restored = defaults.restore();
-        for (cable, ends) in Cable::ALL.iter().zip(&found) {
-            for end in ends.as_ref().ok_or(CableError::NotShown)? {
-                prepare(end, *cable)?;
+            // A new device can become the default all by itself.
+            defaults.restore();
+            while !steam_has_it && !exists(FOR_STEAM) && start.elapsed() < FOR_STEAM_APPEARS {
+                std::thread::sleep(Duration::from_millis(250));
             }
         }
-        Ok(restored?)
+        if !steam_has_it || came_with_the_cables() {
+            // The cables work without this, too.
+            let _ = remove_devices(FOR_STEAM);
+        }
+        let mut result = Ok(());
+        for (cable, ends) in Cable::ALL.into_iter().zip(&found) {
+            result = result.and(match ends {
+                Some(ends) => prepare(ends, cable).map_err(CableError::from),
+                None => Err(CableError::NotShown),
+            });
+        }
+        let start = Instant::now();
+        let mut changed = start;
+        while changed.elapsed() < CALM && start.elapsed() < CALM_AT_LAST {
+            if defaults.restore() {
+                changed = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        result
     }
 }
 
 pub fn remove() -> std::result::Result<(), CableError> {
-    for cable in Cable::ALL {
-        unsafe { remove_device(cable) }?;
+    unsafe {
+        if came_with_the_cables() {
+            remove_devices(FOR_STEAM)?;
+        }
+        for cable in Cable::ALL {
+            remove_devices(device_name(cable))?;
+        }
     }
     Ok(())
+}
+
+/// Puts the default devices back to `before`. Where that was a device nobody can use,
+/// it becomes `mic` or `headphones`.
+pub fn give_defaults_back(before: Defaults, mic: Option<DeviceRef>, headphones: Option<DeviceRef>) {
+    // Runs on its own thread, because the caller's may belong to a window.
+    let done = std::thread::spawn(move || unsafe {
+        let _ = wasapi::initialize_mta();
+        let wanted = before.0.into_iter().filter_map(|default| {
+            if default.is_wanted() && default.is_here() {
+                return Some(default);
+            }
+            let own = if default.flow == eCapture { &mic } else { &headphones };
+            own.clone().map(|DeviceRef { id, name }| DefaultDevice { id, name, ..default })
+        });
+        Defaults(wanted.collect()).restore();
+    });
+    let _ = done.join();
+}
+
+pub fn defaults() -> Defaults {
+    std::thread::spawn(|| {
+        let _ = wasapi::initialize_mta();
+        unsafe { Defaults::remember() }.unwrap_or_default()
+    })
+    .join()
+    .unwrap_or_default()
 }
 
 pub fn find(cable: Cable) -> Option<Ends> {
@@ -158,9 +226,9 @@ fn blank() -> SP_DEVINFO_DATA {
     SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() }
 }
 
-/// Every copy of a cable's device. There should be one at most.
-unsafe fn devices(cable: Cable) -> Result<(DeviceSet, Vec<SP_DEVINFO_DATA>)> {
-    let place = wide(&format!(r"ROOT\{}", device_name(cable)));
+/// Every device with this name. There should be one at most.
+unsafe fn devices(name: &str) -> Result<(DeviceSet, Vec<SP_DEVINFO_DATA>)> {
+    let place = wide(&format!(r"ROOT\{name}"));
     let set = SetupDiGetClassDevsW(None, PCWSTR(place.as_ptr()), None, DIGCF_ALLCLASSES)?;
     let set = DeviceSet(set);
     let mut found = Vec::new();
@@ -172,8 +240,24 @@ unsafe fn devices(cable: Cable) -> Result<(DeviceSet, Vec<SP_DEVINFO_DATA>)> {
     Ok((set, found))
 }
 
-fn exists(cable: Cable) -> bool {
-    unsafe { devices(cable) }.is_ok_and(|(_, found)| !found.is_empty())
+fn exists(name: &str) -> bool {
+    unsafe { devices(name) }.is_ok_and(|(_, found)| !found.is_empty())
+}
+
+/// When a device was first installed.
+unsafe fn installed(name: &str) -> Option<Duration> {
+    let (set, found) = devices(name).ok()?;
+    let mut time = [0; 8];
+    let mut kind = Default::default();
+    let key = &DEVPKEY_Device_FirstInstallDate;
+    SetupDiGetDevicePropertyW(set.0, found.first()?, key, &mut kind, Some(&mut time), None, 0).ok()?;
+    Some(Duration::from_nanos(u64::from_le_bytes(time).saturating_mul(100)))
+}
+
+/// Whether the device for Steam is only there because of b3r Mix.
+unsafe fn came_with_the_cables() -> bool {
+    let cables = Cable::ALL.iter().filter_map(|cable| installed(device_name(*cable))).min();
+    installed(FOR_STEAM).zip(cables).is_some_and(|(steam, cables)| steam.abs_diff(cables) < TOGETHER)
 }
 
 unsafe fn add_device(cable: Cable) -> Result<()> {
@@ -213,8 +297,8 @@ unsafe fn install_driver(file: &str) -> Result<()> {
     }
 }
 
-unsafe fn remove_device(cable: Cable) -> Result<()> {
-    let (set, found) = devices(cable)?;
+unsafe fn remove_devices(name: &str) -> Result<()> {
+    let (set, found) = devices(name)?;
     for device in &found {
         SetupDiCallClassInstaller(DIF_REMOVE, set.0, Some(device))?;
     }
@@ -247,7 +331,8 @@ unsafe fn endpoints(cable: Cable) -> Result<Option<[IMMDevice; 2]>> {
     Ok(find(eRender)?.zip(find(eCapture)?).map(|(playback, recording)| [playback, recording]))
 }
 
-/// The part of a device's name that Windows also lets people change themselves.
+/// Windows shows a device as "Microphone (Driver)". Some apps show only one of the two
+/// parts, so both get the name of the cable.
 unsafe fn rename(end: &IMMDevice, name: &str) -> Result<()> {
     let mut text = wide(name);
     let mut value = PROPVARIANT::default();
@@ -258,10 +343,25 @@ unsafe fn rename(end: &IMMDevice, name: &str) -> Result<()> {
     let value = ManuallyDrop::new(value);
     let store = end.OpenPropertyStore(STGM_READWRITE)?;
     store.SetValue(&PKEY_Device_DeviceDesc, &*value)?;
+    store.SetValue(&DRIVER_NAME, &*value)?;
     store.Commit()
 }
 
-unsafe fn prepare(end: &IMMDevice, cable: Cable) -> Result<()> {
+/// The part in brackets. Microsoft doesn't document it. Windows fills it in from the
+/// name of the driver's device when it starts.
+const DRIVER_NAME: PROPERTYKEY =
+    PROPERTYKEY { fmtid: GUID::from_u128(0xb3f8fa53_0004_438e_9003_51a46e139bfc), pid: 6 };
+
+unsafe fn prepare(ends: &[IMMDevice; 2], cable: Cable) -> Result<()> {
+    let (set, found) = devices(device_name(cable))?;
+    for mut device in found {
+        let name = bytes(&wide(cable.name()));
+        SetupDiSetDeviceRegistryPropertyW(set.0, &mut device, SPDRP_FRIENDLYNAME, Some(&name))?;
+    }
+    ends.iter().try_for_each(|end| prepare_end(end, cable))
+}
+
+unsafe fn prepare_end(end: &IMMDevice, cable: Cable) -> Result<()> {
     rename(end, cable.name())?;
 
     let id = end.GetId()?;
@@ -300,29 +400,59 @@ fn format(bits: u16, float: bool) -> WAVEFORMATEXTENSIBLE {
 const FLOWS: [EDataFlow; 2] = [eRender, eCapture];
 const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 
-/// Which devices Windows uses when an app doesn't ask for one.
-struct Defaults(Vec<(EDataFlow, ERole, String)>);
+/// A device Windows uses when an app doesn't ask for one.
+#[derive(Clone)]
+struct DefaultDevice {
+    flow: EDataFlow,
+    role: ERole,
+    id: String,
+    name: String,
+}
 
-impl Defaults {
-    unsafe fn read(all: &IMMDeviceEnumerator, flow: EDataFlow, role: ERole) -> Option<String> {
-        Some(take(all.GetDefaultAudioEndpoint(flow, role).ok()?.GetId().ok()?))
+impl DefaultDevice {
+    unsafe fn read(all: &IMMDeviceEnumerator, flow: EDataFlow, role: ERole) -> Result<Self> {
+        let device = all.GetDefaultAudioEndpoint(flow, role)?;
+        let id = take(device.GetId()?);
+        let name = wasapi::Device::from_immdevice(device).and_then(|d| d.get_friendlyname());
+        Ok(Self { flow, role, id, name: name.unwrap_or_default() })
     }
 
+    fn is_wanted(&self) -> bool {
+        !is_poor_default(&self.name, self.flow == eRender)
+    }
+
+    unsafe fn is_here(&self) -> bool {
+        let state = enumerator().and_then(|all| all.GetDevice(PCWSTR(wide(&self.id).as_ptr()))?.GetState());
+        state.is_ok_and(|state| state == DEVICE_STATE_ACTIVE)
+    }
+}
+
+/// All of them, for each kind of use.
+#[derive(Clone, Default)]
+pub struct Defaults(Vec<DefaultDevice>);
+
+impl Defaults {
     unsafe fn remember() -> Result<Self> {
         let all = enumerator()?;
         let each = FLOWS.iter().flat_map(|flow| ROLES.iter().map(move |role| (*flow, *role)));
-        Ok(Self(each.filter_map(|(flow, role)| Some((flow, role, Self::read(&all, flow, role)?))).collect()))
+        Ok(Self(each.filter_map(|(flow, role)| DefaultDevice::read(&all, flow, role).ok()).collect()))
     }
 
-    unsafe fn restore(&self) -> Result<()> {
-        let all = enumerator()?;
-        let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
-        for (flow, role, id) in &self.0 {
-            if Self::read(&all, *flow, *role).as_ref() != Some(id) {
-                policy.set_default_endpoint(PCWSTR(wide(id).as_ptr()), *role).ok()?;
+    /// Returns whether any had changed.
+    unsafe fn restore(&self) -> bool {
+        let Ok(all) = enumerator() else { return false };
+        let Ok(policy) = CoCreateInstance::<_, IPolicyConfig>(&POLICY_CONFIG, None, CLSCTX_ALL) else {
+            return false;
+        };
+        let mut changed = false;
+        for DefaultDevice { flow, role, id, .. } in &self.0 {
+            if !DefaultDevice::read(&all, *flow, *role).is_ok_and(|now| now.id == *id) {
+                changed = true;
+                // Fails if the device was unplugged, and then Windows has to choose.
+                let _ = policy.set_default_endpoint(PCWSTR(wide(id).as_ptr()), *role);
             }
         }
-        Ok(())
+        changed
     }
 }
 

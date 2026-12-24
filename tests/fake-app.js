@@ -69,8 +69,8 @@
     cables: () => copy(fake.cables),
     add_cables: () => {
       if (fake.refuse) throw fake.refuse;
-      const own = ['b3r Mix Stream', 'b3r Mix Discord'].map((name) => `${name} (Steam Streaming Microphone)`).map((name) => ({ id: name, name }));
-      fake.cables.ready = true;
+      const own = ['b3r Mix Stream', 'b3r Mix Discord'].map((name) => `${name} (${name})`).map((name) => ({ id: name, name }));
+      fake.cables = { ...fake.cables, ready: true, outdated: false };
       fake.devices.playback.push(...own.map((device) => ({ ...device, isDefault: false })));
       view.settings.devices.outputs.splice(1, 2, ...own);
       return snapshot();

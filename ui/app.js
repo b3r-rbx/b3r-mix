@@ -414,15 +414,16 @@ async function addCables() {
 const cablesUsed = () => view.settings.devices.outputs.slice(1).every((output) => output?.name.startsWith('b3r Mix '));
 
 function renderCables() {
-  const done = cables?.ready && cablesUsed();
+  const done = cables?.ready && !cables.outdated && cablesUsed();
   setText(cableText, cableProblem
-    || (addingCables ? 'Adding the cables. Windows may ask for your permission.'
+    || (addingCables ? 'Setting up the cables. Windows may ask for your permission.'
       : done ? 'Now choose “b3r Mix Discord” as the input device in Discord, and “b3r Mix Stream” as an audio input in OBS.'
         : cables && !cables.steam && !cables.ready ? 'b3r Mix can make its own cables to OBS and Discord. They use the audio driver that comes with Steam, so install Steam and open it once.'
-          : 'b3r Mix needs two cables of its own, one to OBS and one to Discord. Windows will ask for your permission.'));
+          : cables?.outdated ? 'Your cables need an update. It gives Windows your own mic back as the default, and names the cables clearly in every app. Windows will ask for your permission.'
+            : 'b3r Mix needs two cables of its own, one to OBS and one to Discord. Windows will ask for your permission.'));
   cableText.classList.toggle('problem', !!cableProblem);
-  setText(cableButton, cables?.ready ? 'Use the b3r Mix cables' : 'Add the cables');
-  cableButton.hidden = !cables || done || (!cables.steam && !cables.ready);
+  setText(cableButton, cables?.outdated ? 'Update the cables' : cables?.ready ? 'Use the b3r Mix cables' : 'Add the cables');
+  cableButton.hidden = !cables || done || (!cables.steam && !(cables.ready && !cables.outdated));
   cableButton.disabled = addingCables;
 }
 

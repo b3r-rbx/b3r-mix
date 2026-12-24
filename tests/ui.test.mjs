@@ -194,11 +194,25 @@ test('one button adds the cables and starts using them', async () => {
   await page.getByText('Now choose “b3r Mix Discord” as the input device in Discord').waitFor();
   await shoot('cables');
   assert.equal(await button('Add the cables').isVisible(), false);
-  assert.deepEqual((await settings()).devices.outputs.slice(1).map((d) => d.name), ['b3r Mix Stream (Steam Streaming Microphone)', 'b3r Mix Discord (Steam Streaming Microphone)']);
+  assert.deepEqual((await settings()).devices.outputs.slice(1).map((d) => d.name), ['b3r Mix Stream (b3r Mix Stream)', 'b3r Mix Discord (b3r Mix Discord)']);
 
   // The cables stay on offer after picking something else.
   await page.getByLabel(/^Stream mix/).selectOption({ label: 'Nothing' });
   await button('Use the b3r Mix cables').waitFor();
+});
+
+test('cables from an older version can be updated', async () => {
+  await connect();
+  await button('Sound setup').click();
+  await button('Add the cables').click();
+  await page.getByText('Now choose “b3r Mix Discord”').waitFor();
+  await button('Done').click();
+  await page.evaluate(() => { window.fake.cables.outdated = true; });
+  await button('Sound setup').click();
+  await page.getByText('Your cables need an update').waitFor();
+  await button('Update the cables').click();
+  await page.getByText('Now choose “b3r Mix Discord”').waitFor();
+  assert.equal(await button('Update the cables').isVisible(), false);
 });
 
 test('without Steam it says what is missing', async () => {

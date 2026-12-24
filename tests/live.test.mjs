@@ -94,6 +94,7 @@ after(async () => {
 // One failed test shouldn't break the others.
 beforeEach(async () => {
   if (app.exitCode !== null || app.signalCode !== null) await open();
+  await sleep(500);
   if (await page.locator('#setup').isVisible()) await button('Done').click();
   if (await button('Undo changes').isVisible()) await button('Undo changes').click();
   if (await button('Unmute Game everywhere').isVisible()) await button('Unmute Game everywhere').click();
@@ -118,6 +119,18 @@ test('one button adds the cables', async () => {
   await button('Done').click();
   await shoot('live-mixer');
   assert.deepEqual(await defaults(), usual, 'the default devices stay the same');
+  const { recording } = await probe('list');
+  const added = recording.map(({ name }) => name).filter((name) => !name.includes('VB-Audio')).sort();
+  assert.equal(added.length, 2, `only the two cables are new: ${added}`);
+  assert.match(added[0], /^b3r Mix Discord \((\d- )?b3r Mix Discord\)$/);
+  assert.match(added[1], /^b3r Mix Stream \((\d- )?b3r Mix Stream\)$/);
+
+  // Pressing it again, as an update does, keeps the devices that OBS and Discord know.
+  const ids = () => probe('list').then((list) => list.recording.map(({ id }) => id).sort());
+  const before = await ids();
+  await run(APP, ['--add-cables']);
+  assert.deepEqual(await ids(), before);
+  assert.deepEqual(await defaults(), usual);
 });
 
 test('OBS gets the game, without gaps', async () => {
@@ -138,7 +151,8 @@ test('the headphones column sets how loud the game plays, and OBS hears no diffe
   const change = await heard;
   console.log(`b3r Mix while turning the game off in the headphones: ${JSON.stringify(change)}`);
   about(change[700], 0.2 * 0.36);
-  assert.ok(change.peak < 0.2 * 0.36 * 1.3, `peak ${change.peak}`);
+  // Windows doesn't say when exactly it changes a volume, which can cost up to 3 dB.
+  assert.ok(change.peak < 0.2 * 0.36 * 1.41, `peak ${change.peak}`);
   assert.ok(await volume('fake-game.exe') < 0.001);
 
   const quiet = await hear('b3r Mix Stream', 700);
@@ -260,7 +274,7 @@ test('installs, and uninstalling leaves nothing behind', async () => {
 
   await run(join(folder, 'uninstall.exe'), ['/S']);
   // It goes on by itself after the first program ends.
-  const cables = async () => (await probe('list')).recording.filter(({ name }) => name.startsWith('b3r Mix'));
+  const cables = async () => (await probe('list')).recording.filter(({ name }) => /b3r Mix|Steam/.test(name));
   for (let tries = 0; tries < 60 && ((await cables()).length || existsSync(join(folder, 'b3r-mix.exe'))); tries++) await sleep(1000);
   assert.deepEqual(await cables(), []);
   assert.ok(!existsSync(join(folder, 'b3r-mix.exe')));

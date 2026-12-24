@@ -4,8 +4,8 @@ use crate::store;
 use b3rmix_engine::cables::{find, Cable};
 use b3rmix_engine::engine::{is_running, list_devices, Engine, Meters, Status, StreamStatus};
 use b3rmix_engine::model::{
-    Action, DeviceRef, HotkeyId, Hotkeys, Input, InputSlot, MicSource, OutputSlot, Settings, DISCORD, MIC,
-    MIXES,
+    Action, DeviceRef, Devices, HotkeyId, Hotkeys, Input, InputSlot, MicSource, OutputSlot, Settings,
+    DISCORD, MIC, MIXES,
 };
 use b3rmix_engine::setup;
 use serde::Serialize;
@@ -89,6 +89,10 @@ impl Mix {
         for (slot, device) in own_cables() {
             self.apply(Action::SetOutput { slot, device: Some(device) });
         }
+    }
+
+    pub fn devices(&self) -> &Devices {
+        &self.settings.devices
     }
 
     pub fn press(&mut self, id: HotkeyId) {

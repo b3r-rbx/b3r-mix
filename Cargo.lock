@@ -218,7 +218,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "b3r-mix"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "b3rmix-engine",
  "serde",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "b3rmix-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nnnoiseless",
  "serde",
