@@ -75,7 +75,8 @@ jobs:
           path: screenshots
           if-no-files-found: ignore
 
-  # A tag such as v0.1.0 also puts the installer on the Releases page.
+  # A tag such as v0.1.0 also puts the installer on the Releases page. The tag
+  # can come from a release made on GitHub's website, which then already exists.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: windows
@@ -87,7 +88,9 @@ jobs:
       - name: Publish the installer
         run: |
           gh run download "$GITHUB_RUN_ID" --name b3r-mix-installer
-          gh release create "$GITHUB_REF_NAME" ./*.exe --verify-tag --title "b3r Mix ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release view "$GITHUB_REF_NAME" ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "b3r Mix ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" ./*.exe --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

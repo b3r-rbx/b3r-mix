@@ -49,8 +49,9 @@ Settings are kept in `%APPDATA%\com.b3r.mix\settings.json`.
 
 ## Build it yourself
 
-Every push to GitHub builds the installer and runs all tests. Pushing a tag such as
-`v0.1.0` also publishes it as a release.
+Every push to GitHub builds the installer and runs all tests. The installer is at the
+bottom of the run's page under [Actions](../../actions). A new release with a tag such
+as `v0.1.0` gets the installer added to it by itself.
 
 To build on your own Windows PC, install [Rust](https://rustup.rs),
 [Node.js](https://nodejs.org) and the Visual Studio Build Tools with "Desktop
