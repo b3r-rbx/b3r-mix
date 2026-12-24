@@ -248,6 +248,8 @@ pub enum Input {
     Playback(DeviceRef),
     /// One app and everything it starts, such as `Discord.exe`.
     App { exe: String },
+    /// Every app that isn't chosen for another channel.
+    Others,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -371,6 +373,17 @@ impl Settings {
             Action::SetInput { slot, input } => self.devices.inputs[slot as usize] = input,
             Action::SetOutput { slot, device } => self.devices.outputs[slot as usize] = device,
         }
+    }
+
+    /// Apps play straight to the headphones, and b3r Mix only sets their volume.
+    pub fn plays_itself(&self, channel: usize) -> bool {
+        let slot = match channel {
+            GAME => InputSlot::Game,
+            DISCORD => InputSlot::Discord,
+            MUSIC => InputSlot::Music,
+            _ => return false,
+        };
+        matches!(self.devices.inputs[slot as usize], Input::App { .. } | Input::Others)
     }
 
     /// Whether anything differs from the saved preset.

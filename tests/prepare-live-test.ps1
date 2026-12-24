@@ -30,6 +30,12 @@ for ($i = 0; $i -lt 20; $i++) {
 if (-not $found) { throw 'No sound device appeared.' }
 $found | ForEach-Object { Write-Output $_.FriendlyName }
 
+# Steam brings the driver for b3r Mix's own cables, a few minutes after it first starts.
+$driver = "${env:CommonProgramFiles(x86)}\Steam\drivers\Windows10\x64\SteamStreamingMicrophone.inf"
+for ($i = 0; $i -lt 200 -and -not (Test-Path $driver); $i++) { Start-Sleep 2 }
+Write-Output "Steam's audio driver is there: $(Test-Path $driver), after $($i * 2) seconds"
+Stop-Process -Name steam, steamwebhelper -Force -ErrorAction SilentlyContinue
+
 # Desktop apps may use the microphone, which is off on a server.
 $consent = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
 foreach ($key in $consent, "$consent\NonPackaged", $consent.Replace('HKLM:', 'HKCU:'), "$($consent.Replace('HKLM:', 'HKCU:'))\NonPackaged") {

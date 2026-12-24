@@ -1,4 +1,10 @@
+pub mod cables;
+mod volumes;
+
+pub use volumes::{Session, Sessions};
+
 use super::{Failure, Run};
+use crate::apps::Process;
 use crate::engine::{AppInfo, DeviceInfo, DeviceList};
 use crate::model::{DeviceRef, Input};
 use crate::puller::Puller;
@@ -27,7 +33,9 @@ const RENDER_BUFFER: i64 = 30 * MS;
 const RENDER_SPARE: usize = SAMPLE_RATE as usize * 5 / 1000;
 /// How often a waiting thread looks up to see whether it should stop.
 const WAIT_MS: u32 = 100;
-const APP_CHECK: Duration = Duration::from_secs(2);
+/// How long after a change of its volume an app's sound arrives with that change.
+/// Measured as 31 to 41 ms, depending on where in its 10 ms cycle Windows is.
+const APP_AGE: Duration = Duration::from_millis(34);
 
 const NOT_FOUND: u32 = 0x8007_0490;
 const ACCESS_DENIED: u32 = 0x8007_0005;
@@ -79,19 +87,28 @@ fn find_device(wanted: &DeviceRef, direction: Direction) -> Result<Device, Failu
     Ok(enumerator.get_device_collection(direction)?.get_device_with_name(&wanted.name)?)
 }
 
+/// Takes in the sound of a device.
 pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
-    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: CAPTURE_BUFFER };
-    let mut app = None;
-    let mut client = match input {
-        Input::None => return Ok(()),
+    let client = match input {
         Input::Recording(device) => find_device(device, Direction::Capture)?.get_iaudioclient()?,
         Input::Playback(device) => find_device(device, Direction::Render)?.get_iaudioclient()?,
-        Input::App { exe } => {
-            let pid = main_process(&processes(), exe).ok_or(Failure::Missing)?;
-            app = Some((exe, pid));
-            AudioClient::new_application_loopback_client(pid, true)?
-        }
+        Input::None | Input::App { .. } | Input::Others => return Ok(()),
     };
+    read(client, run, |frames| ring.push(frames))
+}
+
+/// Takes in the sound of one app and everything it started, at the volume Windows
+/// plays it. Also tells about when the last frame was played.
+pub fn listen(pid: u32, run: &Run, mut heard: impl FnMut(&mut [Frame], Instant)) -> Result<(), Failure> {
+    let client = AudioClient::new_application_loopback_client(pid, true)?;
+    read(client, run, |frames| {
+        let now = Instant::now();
+        heard(frames, now.checked_sub(APP_AGE).unwrap_or(now));
+    })
+}
+
+fn read(mut client: AudioClient, run: &Run, mut heard: impl FnMut(&mut [Frame])) -> Result<(), Failure> {
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: CAPTURE_BUFFER };
     client.initialize_client(&format(), Direction::Capture, mode, None)?;
     let event = client.set_get_eventhandle()?;
     let reader = client.get_audiocaptureclient()?;
@@ -100,7 +117,6 @@ pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
 
     let mut bytes = Vec::new();
     let mut frames = Vec::new();
-    let mut checked = Instant::now();
     while !run.stopped() {
         // Playback devices send nothing while nothing plays, so a timeout is fine.
         let _ = event.wait_for_event(WAIT_MS);
@@ -115,16 +131,7 @@ pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
             let (count, _) = reader.read_from_device(&mut bytes)?;
             frames.clear();
             frames.extend(bytes[..count as usize * FRAME_BYTES].chunks_exact(FRAME_BYTES).map(to_frame));
-            ring.push(&frames);
-        }
-        // A closed app doesn't end the stream, it only goes quiet.
-        if let Some((exe, pid)) = app {
-            if checked.elapsed() > APP_CHECK {
-                checked = Instant::now();
-                if main_process(&processes(), exe) != Some(pid) {
-                    return Err(Failure::Missing);
-                }
-            }
+            heard(&mut frames);
         }
     }
     let _ = client.stop_stream();
@@ -257,13 +264,7 @@ fn playing_processes(device: &Device) -> HashSet<u32> {
     found
 }
 
-struct Process {
-    pid: u32,
-    parent: u32,
-    exe: String,
-}
-
-fn processes() -> Vec<Process> {
+pub fn processes() -> Vec<Process> {
     let mut found = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -287,19 +288,6 @@ fn processes() -> Vec<Process> {
     found
 }
 
-/// Apps such as Discord run as many processes with one name. The one that started
-/// the others stands for the whole app.
-fn main_process(all: &[Process], exe: &str) -> Option<u32> {
-    let same: Vec<&Process> = all.iter().filter(|p| p.exe.eq_ignore_ascii_case(exe)).collect();
-    same.iter()
-        .filter(|p| !same.iter().any(|other| other.pid == p.parent && other.pid != p.pid))
-        .max_by_key(|p| {
-            let children = same.iter().filter(|c| c.parent == p.pid).count();
-            (children, std::cmp::Reverse(p.pid))
-        })
-        .map(|p| p.pid)
-}
-
 pub fn is_running(exe_prefix: &str) -> bool {
     let prefix = exe_prefix.to_lowercase();
     processes().iter().any(|p| p.exe.to_lowercase().starts_with(&prefix))
@@ -308,20 +296,6 @@ pub fn is_running(exe_prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_process_that_started_the_others_stands_for_the_app() {
-        let p = |pid, parent, exe: &str| Process { pid, parent, exe: exe.into() };
-        let all = [
-            p(1, 0, "explorer.exe"),
-            p(20, 10, "Discord.exe"),
-            p(10, 1, "Discord.exe"),
-            p(30, 10, "Discord.exe"),
-            p(5, 1, "discord.exe"),
-        ];
-        assert_eq!(main_process(&all, "discord.exe"), Some(10));
-        assert_eq!(main_process(&all, "Spotify.exe"), None);
-    }
 
     #[test]
     fn finds_this_very_process() {

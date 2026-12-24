@@ -6,12 +6,17 @@
 //!     probe listen <recording|playback|app> <device or exe> <seconds> <hz>...
 //!     probe delay <recording|playback|app> <first> <recording|playback|app> <second> <seconds>
 //!     probe run <settings.json> <seconds>
+//!     probe volume <exe>
+//!     probe cables <create|find|remove>
 //!
-//! `listen` prints how strong each tone is, and in how many 20 ms pieces the first
-//! one broke up. `delay` hears the beeps in two places and prints how many
-//! milliseconds later they reach the second one.
+//! `listen` prints how strong each tone is, in how many 20 ms pieces the first one
+//! broke up, and how much noise there is beside it. `delay` hears the beeps in two places and prints how many
+//! milliseconds later they reach the second one. `volume` prints how loud Windows
+//! plays an app. `cables` needs Steam, and administrator rights to change anything.
 
-use b3rmix_engine::backend::{self, Failure, Run};
+use b3rmix_engine::apps;
+use b3rmix_engine::backend::{self, Failure, Run, Sessions};
+use b3rmix_engine::cables::{self, Cable, CableError};
 use b3rmix_engine::engine::{self, Engine};
 use b3rmix_engine::model::{DeviceRef, Input, Settings};
 use b3rmix_engine::puller::Puller;
@@ -50,7 +55,17 @@ fn main() -> Result<(), String> {
             delay(&source(kind_a, a)?, &source(kind_b, b)?, number(seconds)?)
         }
         ["run", file, seconds] => run(file, number(seconds)?),
-        _ => Err("use: probe list | tone | beep | listen | delay | run".into()),
+        ["volume", exe] => volume(exe),
+        ["cables", what] => {
+            match what {
+                "create" => cables::create().map_err(CableError::text)?,
+                "remove" => cables::remove().map_err(CableError::text)?,
+                _ => {}
+            }
+            println!("{:#?}", Cable::ALL.map(cables::find));
+            Ok(())
+        }
+        _ => Err("use: probe list | tone | beep | listen | delay | run | volume | cables".into()),
     }
 }
 
@@ -109,7 +124,15 @@ fn record(input: &Input, start: Instant, seconds: f64) -> Result<(Vec<Frame>, f6
     std::thread::scope(|scope| {
         let stream = scope.spawn(|| {
             backend::prepare_audio_thread();
-            backend::capture(input, &ring, &Run { stop: &stop, started: &|| {} }).map_err(explain)
+            let run = Run { stop: &stop, started: &|| {} };
+            match input {
+                Input::App { exe } => match apps::starters(&backend::processes(), exe).first() {
+                    Some(pid) => backend::listen(*pid, &run, |frames, _| ring.push(frames)),
+                    None => Err(Failure::Missing),
+                },
+                device => backend::capture(device, &ring, &run),
+            }
+            .map_err(explain)
         });
         while start.elapsed().as_secs_f64() < seconds && !stream.is_finished() {
             std::thread::sleep(Duration::from_millis(1));
@@ -165,6 +188,8 @@ fn listen(input: &Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
     let frames = &frames[frames.len().min(SAMPLE_RATE as usize / 2)..];
     let mut report = serde_json::Map::new();
     report.insert("frames".into(), frames.len().into());
+    let peak = frames.iter().flatten().fold(0.0f32, |peak, s| peak.max(s.abs()));
+    report.insert("peak".into(), round(peak as f64).into());
     for (n, &hz) in tones.iter().enumerate() {
         // Short pieces, because the clocks of two devices drift apart over time.
         let pieces: Vec<f64> = frames.chunks_exact(PIECE).map(|p| strength(p, hz)).collect();
@@ -173,6 +198,9 @@ fn listen(input: &Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
         if n == 0 {
             let broken = pieces.iter().filter(|p| **p < average * 0.8).count();
             report.insert("broken".into(), broken.into());
+            let mut noise: Vec<f64> = frames.chunks_exact(PIECE).map(|p| noise(p, hz)).collect();
+            noise.sort_by(f64::total_cmp);
+            report.insert("noiseDb".into(), round(noise.get(noise.len() / 2).copied().unwrap_or(0.0)).into());
         }
     }
     println!("{}", serde_json::Value::Object(report));
@@ -193,6 +221,13 @@ fn strength(frames: &[Frame], hz: f64) -> f64 {
     2.0 * (re * re + im * im).sqrt() / frames.len() as f64
 }
 
+/// How far everything else is below that frequency.
+fn noise(frames: &[Frame], hz: f64) -> f64 {
+    let all = frames.iter().map(|f| (f[0] as f64).powi(2)).sum::<f64>() / frames.len() as f64;
+    let tone = strength(frames, hz).powi(2) / 2.0;
+    10.0 * ((all - tone).max(1e-20) / tone.max(1e-20)).log10()
+}
+
 fn round(value: f64) -> f64 {
     (value * 10_000.0).round() / 10_000.0
 }
@@ -200,7 +235,7 @@ fn round(value: f64) -> f64 {
 fn run(file: &str, seconds: f64) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let settings = Settings::from_json(&text).map_err(|e| e.to_string())?;
-    let engine = Engine::start(&settings);
+    let engine = Engine::start(&settings, std::env::temp_dir().join("b3r-mix-probe-volumes.json"));
     let start = Instant::now();
     while start.elapsed().as_secs_f64() < seconds {
         std::thread::sleep(Duration::from_secs(1));
@@ -210,5 +245,15 @@ fn run(file: &str, seconds: f64) -> Result<(), String> {
             serde_json::to_string(&engine.meters()).unwrap()
         );
     }
+    Ok(())
+}
+
+fn volume(exe: &str) -> Result<(), String> {
+    backend::prepare_audio_thread();
+    let processes = backend::processes();
+    let ours = |pid| processes.iter().any(|p| p.pid == pid && p.exe.eq_ignore_ascii_case(exe));
+    let sessions = Sessions::new(Arc::default())?.list();
+    let volumes: Vec<f32> = sessions.iter().filter(|s| ours(s.pid)).filter_map(|s| s.volume()).collect();
+    println!("{}", serde_json::json!({ "volumes": volumes }));
     Ok(())
 }

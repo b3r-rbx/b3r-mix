@@ -3,7 +3,9 @@
 use crate::dsp::cleanup::CleanupChain;
 use crate::dsp::duck::{Ducker, VoiceDetector};
 use crate::dsp::limiter::Limiter;
-use crate::model::{MicSource, Settings, CHANNELS, DISCORD, DISCORD_MIX, GAME, MIC, MIXES, MUSIC, STREAM};
+use crate::model::{
+    MicSource, Settings, CHANNELS, DISCORD, DISCORD_MIX, GAME, HEADPHONES, MIC, MIXES, MUSIC, STREAM,
+};
 use crate::{peak, Frame, BLOCK};
 
 pub const INPUTS: usize = 5;
@@ -21,6 +23,8 @@ pub struct Levels {
     /// Before the limiter, so values over 1.0 mean the mix is too loud.
     pub mixes: [f32; MIXES],
     pub ducked: bool,
+    /// How far the music is lowered, where 1.0 is not at all.
+    pub duck_gain: f32,
 }
 
 pub struct Mixer {
@@ -71,6 +75,7 @@ impl Mixer {
         let duck_from = self.duck_gain;
         self.duck_gain = self.ducker.next(talking, volume_gain(settings.duck.to));
         levels.ducked = self.ducker.is_low();
+        levels.duck_gain = self.duck_gain;
 
         let mut music = inputs[4];
         ramp(&mut music, duck_from, self.duck_gain);
@@ -87,13 +92,17 @@ impl Mixer {
 
         for (m, out) in outputs.iter_mut().enumerate() {
             *out = SILENCE;
+            // Part of what you hear, but it gets to the headphones without b3r Mix.
+            let mut straight = SILENCE;
             for (c, channel) in channels.iter().enumerate() {
                 let cell = settings.live.mix[c][m];
                 let target = if cell.on && !settings.muted[c] { volume_gain(cell.vol) } else { 0.0 };
                 let from = std::mem::replace(&mut self.gains[c][m], target);
-                add(out, channel, from, target);
+                let to = if m == HEADPHONES && settings.plays_itself(c) { &mut straight } else { &mut *out };
+                add(to, channel, from, target);
             }
-            levels.mixes[m] = peak(out);
+            add(&mut straight, out, 1.0, 1.0);
+            levels.mixes[m] = peak(&straight);
             self.limiters[m].process(out);
         }
         levels
@@ -153,7 +162,7 @@ fn add(out: &mut Block, input: &Block, from: f32, to: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Action, Cell, Duck, HEADPHONES};
+    use crate::model::{Action, Cell, Duck, Input, InputSlot};
 
     /// Runs with a constant value on each input, which makes it easy to see what
     /// went where, and returns the end of the last block.
@@ -192,6 +201,17 @@ mod tests {
         // Everything adds up.
         let (out, _) = run(&mut Mixer::default(), &s, [0.1; INPUTS], 5);
         assert!(close(out[STREAM], 0.081 + 0.036 + 0.036 + 0.00625));
+    }
+
+    #[test]
+    fn an_app_that_plays_to_you_itself_is_left_out_of_the_headphones() {
+        let mut s = no_duck();
+        s.apply(Action::SetInput { slot: InputSlot::Game, input: Input::Others });
+        s.apply(Action::SetCell { channel: GAME, output: HEADPHONES, cell: Cell { on: true, vol: 100 } });
+        let (out, levels) = run(&mut Mixer::default(), &s, [0.0, 0.0, 0.1, 0.1, 0.0], 5);
+        assert!(close(out[HEADPHONES], 0.05625), "only Discord, which isn't an app here");
+        assert!(close(levels.mixes[HEADPHONES], 0.15625), "but the meter shows all you hear");
+        assert!(close(out[STREAM], 0.036 + 0.036));
     }
 
     #[test]

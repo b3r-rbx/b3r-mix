@@ -4,15 +4,16 @@ use crate::engine::{DeviceInfo, DeviceList};
 use crate::model::{DeviceRef, Devices, Input, InputSlot, OutputSlot, MIXES};
 
 /// Words in the names of devices that only exist in software.
-const VIRTUAL: [&str; 6] = ["virtual", "cable", "vb-audio", "voicemod", "voicemeeter", "wave link"];
+const VIRTUAL: [&str; 7] =
+    ["virtual", "cable", "vb-audio", "voicemod", "voicemeeter", "wave link", "steam streaming"];
 
 fn is_virtual(name: &str) -> bool {
     let name = name.to_lowercase();
     VIRTUAL.iter().any(|word| name.contains(word))
 }
 
-/// A starting point for the first run: Voicemod, the real mic and the headphones.
-/// The rest depends on which cables are for what, so that is left to the person.
+/// A starting point for the first run: Voicemod, the real mic, the headphones and the
+/// usual apps. The cables are added with a button in the sound setup.
 pub fn first_devices(list: &DeviceList) -> Devices {
     let real = |devices: &[DeviceInfo]| {
         let mut real: Vec<&DeviceInfo> = devices.iter().filter(|d| !is_virtual(&d.name)).collect();
@@ -29,7 +30,15 @@ pub fn first_devices(list: &DeviceList) -> Devices {
     devices.inputs[InputSlot::Voicemod as usize] = voicemod.map_or(Input::None, Input::Recording);
     devices.inputs[InputSlot::Backup as usize] = real(&list.recording).map_or(Input::None, Input::Recording);
     devices.outputs[OutputSlot::Headphones as usize] = real(&list.playback);
+    choose_apps(&mut devices);
     devices
+}
+
+/// Every other app counts as the game, which saves choosing each new one.
+pub fn choose_apps(devices: &mut Devices) {
+    devices.inputs[InputSlot::Game as usize] = Input::Others;
+    devices.inputs[InputSlot::Discord as usize] = Input::App { exe: "Discord.exe".into() };
+    devices.inputs[InputSlot::Music as usize] = Input::App { exe: "Spotify.exe".into() };
 }
 
 /// Which mixes are sent to a device that is also listened to. Those would hear

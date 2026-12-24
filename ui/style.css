@@ -246,7 +246,11 @@ dialog::backdrop { background: rgb(5 15 18 / .72); }
 #setup-body h3 { font-size: 20px; margin: 20px 0 2px; }
 #setup-body h3:first-child { margin-top: 4px; }
 .choice { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 4px 16px; align-items: center; padding: 10px 0; border-top: 1px solid #2b5660; }
-h3 + .choice, .note + .choice { border-top: 0; }
+h3 + .choice, .note + .choice, .cables + .choice { border-top: 0; }
+.cables { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; margin: 8px 0 4px; padding: 14px 14px 14px 18px; border-radius: 12px; background: var(--well); }
+.cables button { flex: none; background: var(--music); color: var(--ink); padding: 0 18px; }
+.cables button:disabled { opacity: .6; }
+.cables .problem { color: var(--music); font-weight: 600; }
 .choice label { font-weight: 600; }
 .choice label span { display: block; font-weight: 400; }
 .choice select {
@@ -274,4 +278,5 @@ h3 + .choice, .note + .choice { border-top: 0; }
   .mixname { display: block; }
   .choice { grid-template-columns: minmax(0, 1fr); }
   .choice .state { grid-column: 1; }
+  .cables { flex-direction: column; align-items: stretch; }
 }

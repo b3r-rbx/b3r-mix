@@ -53,11 +53,11 @@ async function connect() {
     window.fake.devices = {
       recording: [device('Microphone (Voicemod Virtual Audio Device (WDM))', true), device('Microphone (USB mic)'), device('CABLE Output (VB-Audio Virtual Cable)')],
       playback: [device('Headphones (USB headset)', true), device('CABLE Input (VB-Audio Virtual Cable)'), device('Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)')],
-      apps: [{ exe: 'Discord.exe', playsOn: ['Headphones (USB headset)'] }, { exe: 'Spotify.exe', playsOn: ['CABLE Input (VB-Audio Virtual Cable)'] }],
+      apps: [{ exe: 'Discord.exe', playsOn: ['Headphones (USB headset)'] }, { exe: 'Spotify.exe', playsOn: ['Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)'] }],
     };
     const d = window.fake.view.settings.devices;
     const recording = (n) => { const { id, name } = window.fake.devices.recording[n]; return { kind: 'recording', id, name }; };
-    d.inputs = [recording(0), recording(1), recording(2), { kind: 'app', exe: 'Discord.exe' }, { kind: 'app', exe: 'Spotify.exe' }];
+    d.inputs = [recording(0), recording(1), { kind: 'others' }, { kind: 'app', exe: 'Discord.exe' }, { kind: 'app', exe: 'Spotify.exe' }];
     d.outputs = window.fake.devices.playback.map(({ id, name }) => ({ id, name }));
     window.fake.show();
   });
@@ -163,10 +163,14 @@ test('sound setup picks devices and explains problems', async () => {
   });
   await page.getByText('Not connected: Stream mix').waitFor();
   await button('Sound setup').click();
-  await page.getByText('Discord also plays straight to your headphones').waitFor();
+  await page.getByText('Spotify plays on another device than your headphones').waitFor();
   await page.getByText('it would echo').waitFor();
   await shoot('setup');
 
+  const game = page.getByLabel(/^Game/).and(page.locator('select'));
+  assert.equal(await game.locator('option:checked').textContent(), 'All other apps');
+  await game.selectOption({ label: 'Spotify' });
+  assert.deepEqual((await settings()).devices.inputs[2], { kind: 'app', exe: 'Spotify.exe' });
   await page.getByLabel(/^Music/).and(page.locator('select')).selectOption({ label: 'CABLE Input (VB-Audio Virtual Cable)' });
   assert.deepEqual((await settings()).devices.inputs[4], { kind: 'playback', id: 'CABLE Input (VB-Audio Virtual Cable)', name: 'CABLE Input (VB-Audio Virtual Cable)' });
   await page.getByLabel(/^Stream mix/).selectOption({ label: 'Nothing' });
@@ -177,6 +181,31 @@ test('sound setup picks devices and explains problems', async () => {
   await page.getByLabel(/^Backup mic/).locator('option', { hasText: 'Microphone (USB mic) (not connected)' }).waitFor({ state: 'attached', timeout: 5000 });
   await button('Done').click();
   assert.equal(await page.locator('#setup').isVisible(), false);
+});
+
+test('one button adds the cables and starts using them', async () => {
+  await connect();
+  await button('Sound setup').click();
+  await page.evaluate(() => { window.fake.refuse = 'Windows needs your permission for this. Nothing was changed.'; });
+  await button('Add the cables').click();
+  await page.getByText('Nothing was changed').waitFor();
+  await page.evaluate(() => { window.fake.refuse = null; });
+  await button('Add the cables').click();
+  await page.getByText('Now choose “b3r Mix Discord” as the input device in Discord').waitFor();
+  await shoot('cables');
+  assert.equal(await button('Add the cables').isVisible(), false);
+  assert.deepEqual((await settings()).devices.outputs.slice(1).map((d) => d.name), ['b3r Mix Stream (Steam Streaming Microphone)', 'b3r Mix Discord (Steam Streaming Microphone)']);
+
+  // The cables stay on offer after picking something else.
+  await page.getByLabel(/^Stream mix/).selectOption({ label: 'Nothing' });
+  await button('Use the b3r Mix cables').waitFor();
+});
+
+test('without Steam it says what is missing', async () => {
+  await page.evaluate(() => { window.fake.cables.steam = false; });
+  await button('Sound setup').click();
+  await page.getByText('install Steam and open it once').waitFor();
+  assert.equal(await button('Add the cables').isVisible(), false);
 });
 
 test('names from devices are never treated as page code', async () => {

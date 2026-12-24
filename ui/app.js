@@ -11,15 +11,15 @@ const [MIC, , DISCORD, MUSIC] = CHANNELS.keys();
 
 const OUTPUTS = [
   { slot: 'headphones', name: 'Your headphones', short: 'Headphones', who: 'what you hear', hint: 'Where you listen' },
-  { slot: 'stream', name: 'Stream', short: 'Stream', who: 'what viewers hear in OBS', hint: 'A virtual cable that OBS records' },
-  { slot: 'discord', name: 'Discord', short: 'Discord', who: 'what friends hear', hint: 'A virtual cable that Discord uses as its mic' },
+  { slot: 'stream', name: 'Stream', short: 'Stream', who: 'what viewers hear in OBS', hint: 'Goes to OBS' },
+  { slot: 'discord', name: 'Discord', short: 'Discord', who: 'what friends hear', hint: 'Goes to Discord as your mic' },
 ];
 
 // In the order the engine reports them.
 const INPUTS = [
   { slot: 'voicemod', name: 'Voicemod', hint: "Voicemod's virtual microphone", mic: true },
   { slot: 'backup', name: 'Backup mic', hint: 'Your real microphone', mic: true },
-  { slot: 'game', name: 'Game', hint: 'The game, or a cable it plays into' },
+  { slot: 'game', name: 'Game', hint: 'One game, or everything else that plays' },
   { slot: 'discord', name: 'Discord', hint: 'The Discord app' },
   { slot: 'music', name: 'Music', hint: 'Your music app' },
 ];
@@ -385,11 +385,53 @@ const inputChoices = INPUTS.map(({ slot, name, hint }) =>
 const outputChoices = OUTPUTS.map(({ slot, name, hint }) =>
   choice({ name: `${name} mix`.replace('Your headphones mix', 'Your headphones'), hint, onpick: (device) => act({ type: 'setOutput', slot, device }) }));
 
+// b3r Mix's own cables
+
+let cables;
+let addingCables = false;
+let cableProblem = '';
+const cableText = el('p', { className: 'note', id: 'cable-text', role: 'status' });
+const cableButton = el('button', { id: 'add-cables', onclick: addCables });
+const cableNode = el('div', { className: 'cables' }, cableText, cableButton);
+
+async function addCables() {
+  addingCables = true;
+  cableProblem = '';
+  renderCables();
+  try {
+    render(await invoke('add_cables'));
+    cables = await invoke('cables');
+    refreshDevices();
+  } catch (error) {
+    cableProblem = String(error);
+  } finally {
+    addingCables = false;
+    renderCables();
+  }
+}
+
+/** Whether the stream and Discord mixes go into b3r Mix's own cables. */
+const cablesUsed = () => view.settings.devices.outputs.slice(1).every((output) => output?.name.startsWith('b3r Mix '));
+
+function renderCables() {
+  const done = cables?.ready && cablesUsed();
+  setText(cableText, cableProblem
+    || (addingCables ? 'Adding the cables. Windows may ask for your permission.'
+      : done ? 'Now choose “b3r Mix Discord” as the input device in Discord, and “b3r Mix Stream” as an audio input in OBS.'
+        : cables && !cables.steam && !cables.ready ? 'b3r Mix can make its own cables to OBS and Discord. They use the audio driver that comes with Steam, so install Steam and open it once.'
+          : 'b3r Mix needs two cables of its own, one to OBS and one to Discord. Windows will ask for your permission.'));
+  cableText.classList.toggle('problem', !!cableProblem);
+  setText(cableButton, cables?.ready ? 'Use the b3r Mix cables' : 'Add the cables');
+  cableButton.hidden = !cables || done || (!cables.steam && !cables.ready);
+  cableButton.disabled = addingCables;
+}
+
 $('setup-body').append(
   el('h3', {}, 'Sounds coming in'),
-  el('p', { className: 'note' }, 'An app shows up in these lists once it has played a sound.'),
+  el('p', { className: 'note' }, 'Leave your apps on your headphones. b3r Mix sets how loud each one is there. An app shows up in these lists once it has played a sound.'),
   ...inputChoices.map((c) => c.node),
   el('h3', {}, 'Where each mix goes'),
+  cableNode,
   ...outputChoices.map((c) => c.node),
 );
 
@@ -404,7 +446,7 @@ $('setup').addEventListener('close', () => clearInterval(refresh));
 
 async function refreshDevices() {
   try {
-    devices = await invoke('devices');
+    [devices, cables] = await Promise.all([invoke('devices'), invoke('cables')]);
     renderSetup();
   } catch (error) {
     console.error('Could not list the sound devices:', error);
@@ -437,6 +479,7 @@ const sameDevice = (a, b) => a.id === b.id || a.name === b.name;
 
 function renderSetup() {
   if (!$('setup').open) return;
+  renderCables();
   const { inputs, outputs } = view.settings.devices;
   const headphones = outputs[0];
 
@@ -447,18 +490,18 @@ function renderSetup() {
     if (mic) groups.push(['Microphones', recordings]);
     else {
       groups.push(
-        ['Apps', devices.apps.map(({ exe }) => [{ kind: 'app', exe }, appName(exe)])],
-        ['Virtual cables and other inputs', recordings],
+        ['Apps', [[{ kind: 'others' }, 'All other apps'], ...devices.apps.map(({ exe }) => [{ kind: 'app', exe }, appName(exe)])]],
+        ['Microphones and other inputs', recordings],
         ['Everything that plays on', pickable(devices.playback, (device) => ({ kind: 'playback', ...device }))],
       );
     }
     fill(inputChoices[i].select, groups, input, (a, b) => a.kind === b.kind
-      && (a.kind === 'none' || (a.kind === 'app' ? a.exe.toLowerCase() === b.exe.toLowerCase() : sameDevice(a, b))));
+      && (['none', 'others'].includes(a.kind) || (a.kind === 'app' ? a.exe.toLowerCase() === b.exe.toLowerCase() : sameDevice(a, b))));
 
     const app = input.kind === 'app' && devices.apps.find(({ exe }) => exe.toLowerCase() === input.exe.toLowerCase());
-    const twice = app && headphones && app.playsOn.includes(headphones.id)
-      && `${appName(input.exe)} also plays straight to your headphones, so you would hear it twice. In Windows' Volume mixer, send it to another output.`;
-    describe(inputChoices[i], view.status.inputs[i], twice, input);
+    const elsewhere = app && headphones && !app.playsOn.includes(headphones.id)
+      && `${appName(input.exe)} plays on another device than your headphones. Change its output to hear it there.`;
+    describe(inputChoices[i], view.status.inputs[i], elsewhere, input);
   });
 
   OUTPUTS.forEach((_, o) => {

@@ -2,10 +2,15 @@
 //! anywhere.
 
 use super::{Failure, Run};
+use crate::apps::Process;
 use crate::engine::DeviceList;
 use crate::model::{DeviceRef, Input};
 use crate::puller::Puller;
 use crate::ring::Ring;
+use crate::Frame;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 pub fn capture(_: &Input, _: &Ring, _: &Run) -> Result<(), Failure> {
     Err(Failure::Missing)
@@ -24,3 +29,71 @@ pub fn is_running(_exe_prefix: &str) -> bool {
 }
 
 pub fn prepare_audio_thread() {}
+
+pub fn processes() -> Vec<Process> {
+    Vec::new()
+}
+
+pub fn listen(_: u32, _: &Run, _: impl FnMut(&mut [Frame], Instant)) -> Result<(), Failure> {
+    Err(Failure::Missing)
+}
+
+/// Only remembers its volume, for tests.
+#[derive(Clone, Default)]
+pub struct Session {
+    pub pid: u32,
+    pub app: String,
+    pub id: String,
+    pub level: Arc<Mutex<f32>>,
+}
+
+impl Session {
+    pub fn volume(&self) -> Option<f32> {
+        self.level.lock().ok().map(|level| *level)
+    }
+
+    pub fn set_volume(&self, volume: f32) -> bool {
+        self.level.lock().map(|mut level| *level = volume).is_ok()
+    }
+}
+
+pub struct Sessions;
+
+impl Sessions {
+    pub fn new(_: Arc<AtomicBool>) -> Result<Self, String> {
+        Ok(Self)
+    }
+
+    pub fn list(&mut self) -> Vec<Session> {
+        Vec::new()
+    }
+}
+
+pub mod cables {
+    use crate::cables::{Cable, CableError, Ends};
+    use std::path::PathBuf;
+
+    pub fn driver_file() -> Option<PathBuf> {
+        None
+    }
+
+    pub fn create() -> Result<(), CableError> {
+        Err(CableError::NoSteam)
+    }
+
+    pub fn remove() -> Result<(), CableError> {
+        Ok(())
+    }
+
+    pub fn find(_: Cable) -> Option<Ends> {
+        None
+    }
+
+    pub fn describe(code: i32) -> String {
+        format!("error {code}")
+    }
+
+    pub fn run_as_administrator(_: &str) -> Result<i32, CableError> {
+        Err(CableError::Refused)
+    }
+}

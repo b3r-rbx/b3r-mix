@@ -1,9 +1,11 @@
 //! The running mixer together with its settings.
 
 use crate::store;
+use b3rmix_engine::cables::{find, Cable};
 use b3rmix_engine::engine::{is_running, list_devices, Engine, Meters, Status, StreamStatus};
 use b3rmix_engine::model::{
-    Action, HotkeyId, Hotkeys, Input, InputSlot, MicSource, Settings, DISCORD, MIC, MIXES,
+    Action, DeviceRef, HotkeyId, Hotkeys, Input, InputSlot, MicSource, OutputSlot, Settings, DISCORD, MIC,
+    MIXES,
 };
 use b3rmix_engine::setup;
 use serde::Serialize;
@@ -11,6 +13,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const VOICEMOD_CHECK: Duration = Duration::from_secs(2);
+
+/// The cables that exist, with the mix that belongs in each.
+fn own_cables() -> impl Iterator<Item = (OutputSlot, DeviceRef)> {
+    [(OutputSlot::Stream, Cable::Stream), (OutputSlot::Discord, Cable::Discord)]
+        .into_iter()
+        .filter_map(|(slot, cable)| Some((slot, find(cable)?.playback)))
+}
 
 /// Everything the window shows, apart from the meters.
 #[derive(Clone, Debug, Serialize)]
@@ -37,18 +46,26 @@ pub struct Mix {
 }
 
 impl Mix {
-    pub fn start(file: PathBuf) -> Self {
+    pub fn start(file: PathBuf, volumes: PathBuf) -> Self {
         let saved = store::load(&file);
-        let unsaved = saved.is_none();
-        let settings = saved.unwrap_or_else(|| {
+        let mut unsaved = saved.is_none();
+        let mut settings = saved.unwrap_or_else(|| {
             let mut settings = Settings::default();
             if let Ok(list) = list_devices() {
                 settings.devices = setup::first_devices(&list);
             }
+            for (output, cable) in own_cables() {
+                settings.apply(Action::SetOutput { slot: output, device: Some(cable) });
+            }
             settings
         });
+        // Version 0.1.0 needed a cable for these, so they were left empty at first.
+        if settings.devices.inputs[InputSlot::Game as usize..].iter().all(|input| *input == Input::None) {
+            setup::choose_apps(&mut settings.devices);
+            unsaved = true;
+        }
         Self {
-            engine: Some(Engine::start(&settings)),
+            engine: Some(Engine::start(&settings, volumes)),
             settings,
             file,
             unsaved,
@@ -64,6 +81,13 @@ impl Mix {
         self.unsaved = true;
         if let Some(engine) = &mut self.engine {
             engine.update(&self.settings);
+        }
+    }
+
+    /// Sends the stream and Discord mixes into b3r Mix's own cables.
+    pub fn use_cables(&mut self) {
+        for (slot, device) in own_cables() {
+            self.apply(Action::SetOutput { slot, device: Some(device) });
         }
     }
 

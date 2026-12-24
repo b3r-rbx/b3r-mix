@@ -3,8 +3,12 @@
 //! [`model`] holds everything the person can change, [`mixer`] turns sound and
 //! settings into the three mixes, and [`engine`] runs it live on real devices.
 
+pub mod apps;
+pub mod cables;
 pub mod dsp;
 pub mod engine;
+pub mod level;
+mod listeners;
 pub mod mixer;
 pub mod model;
 pub mod puller;

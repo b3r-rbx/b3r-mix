@@ -29,7 +29,7 @@
     "publisher": "b3r",
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "windows": {
-      "nsis": { "installMode": "currentUser" },
+      "nsis": { "installMode": "currentUser", "installerHooks": "./uninstall.nsh" },
       "webviewInstallMode": { "type": "downloadBootstrapper" }
     }
   }

@@ -23,6 +23,9 @@
     calls: [],
     levels: { inputs: [0, 0, 0, 0, 0], channels: [0.3, 0.25, 0.1, 0.05], mixes: [0.2, 0.35, 0.3], ducked: true },
     devices: { recording: [], playback: [], apps: [] },
+    cables: { steam: true, ready: false },
+    /** Why adding the cables fails, if it should. */
+    refuse: null,
     /** Statuses that differ from what the chosen devices suggest. */
     status: {},
     show() { listeners.forEach((f) => f({ payload: snapshot() })); },
@@ -63,13 +66,22 @@
     pause_hotkeys: () => null,
     meters: () => copy(fake.levels),
     devices: () => copy(fake.devices),
+    cables: () => copy(fake.cables),
+    add_cables: () => {
+      if (fake.refuse) throw fake.refuse;
+      const own = ['b3r Mix Stream', 'b3r Mix Discord'].map((name) => `${name} (Steam Streaming Microphone)`).map((name) => ({ id: name, name }));
+      fake.cables.ready = true;
+      fake.devices.playback.push(...own.map((device) => ({ ...device, isDefault: false })));
+      view.settings.devices.outputs.splice(1, 2, ...own);
+      return snapshot();
+    },
   };
 
   window.fake = fake;
   window.__TAURI__ = {
     core: {
       invoke: async (name, args) => {
-        if (name !== 'meters' && name !== 'devices') fake.calls.push([name, copy(args ?? null)]);
+        if (!['meters', 'devices', 'cables'].includes(name)) fake.calls.push([name, copy(args ?? null)]);
         return commands[name](args);
       },
     },

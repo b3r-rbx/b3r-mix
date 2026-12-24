@@ -1,16 +1,18 @@
 //! Runs the mixer on real devices.
 //!
-//! Each device has its own thread that only moves sound in or out of a queue. One
-//! more thread mixes every 5 ms. No device sets the pace, so any of them can be
+//! Each device has its own thread that only moves sound in or out of a queue. Apps are
+//! looked after in [`crate::listeners`]. One more thread mixes every 5 ms. No device sets the pace, so any of them can be
 //! unplugged and come back without the others noticing.
 
 use crate::backend::{self, Run};
+use crate::listeners::{self, Statuses};
 use crate::mixer::{Mixer, INPUTS, SILENCE};
 use crate::model::{Devices, Input, Settings, CHANNELS, MIXES};
 use crate::puller::Puller;
 use crate::ring::Ring;
-use crate::{BLOCK, SAMPLE_RATE};
+use crate::{Frame, BLOCK, SAMPLE_RATE};
 use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -83,6 +85,18 @@ pub fn is_running(exe_prefix: &str) -> bool {
     backend::is_running(exe_prefix)
 }
 
+/// How many times this program is open, this one included.
+pub fn running_copies() -> usize {
+    let all = backend::processes();
+    let own = all.iter().find(|p| p.pid == std::process::id());
+    own.map_or(1, |own| all.iter().filter(|p| p.exe == own.exe).count())
+}
+
+/// Gives apps the volume they had, if b3r Mix was closed before it could do that.
+pub fn put_volumes_back(file: PathBuf) {
+    listeners::put_back(file);
+}
+
 /// A meter that remembers its highest value until someone reads it.
 #[derive(Default)]
 struct Peak(AtomicU32);
@@ -98,45 +112,68 @@ impl Peak {
     }
 }
 
-struct Shared {
-    settings: Mutex<Arc<Settings>>,
+/// The queues of the apps on one channel.
+type Rings = Arc<Vec<Arc<Ring>>>;
+
+pub(crate) struct Shared {
+    pub settings: Mutex<Arc<Settings>>,
+    pub apps: [Mutex<Rings>; INPUTS],
     inputs: [Arc<Ring>; INPUTS],
     outputs: [Arc<Ring>; MIXES],
     input_peaks: [Peak; INPUTS],
     channel_peaks: [Peak; CHANNELS],
     mix_peaks: [Peak; MIXES],
     ducked: AtomicBool,
+    duck_gain: AtomicU32,
     stop: AtomicBool,
+}
+
+impl Shared {
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// How far the music is lowered right now.
+    pub fn duck_gain(&self) -> f32 {
+        f32::from_bits(self.duck_gain.load(Ordering::Relaxed))
+    }
 }
 
 pub struct Engine {
     shared: Arc<Shared>,
-    mixer: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
+    apps: Arc<Statuses>,
     devices: Devices,
     inputs: [Option<Worker>; INPUTS],
     outputs: [Option<Worker>; MIXES],
 }
 
 impl Engine {
-    pub fn start(settings: &Settings) -> Self {
+    /// `volumes` is a file for the volumes that apps had before.
+    pub fn start(settings: &Settings, volumes: PathBuf) -> Self {
         crate::dsp::resample::prepare();
         let shared = Arc::new(Shared {
             settings: Mutex::new(Arc::new(settings.clone())),
+            apps: Default::default(),
             inputs: Default::default(),
             outputs: Default::default(),
             input_peaks: Default::default(),
             channel_peaks: Default::default(),
             mix_peaks: Default::default(),
             ducked: AtomicBool::new(false),
+            duck_gain: AtomicU32::new(1f32.to_bits()),
             stop: AtomicBool::new(false),
         });
         let mixer = {
             let shared = shared.clone();
             spawn("mixer", move || mix_forever(&shared))
         };
+        let apps = Arc::new(Statuses::default());
+        let listeners = listeners::start(shared.clone(), apps.clone(), volumes);
         let mut engine = Self {
             shared,
-            mixer: Some(mixer),
+            threads: vec![mixer, listeners],
+            apps,
             devices: Devices::default(),
             inputs: Default::default(),
             outputs: Default::default(),
@@ -156,7 +193,7 @@ impl Engine {
             let before = self.inputs[slot].take().map(Worker::stop);
             let ring = self.shared.inputs[slot].clone();
             let input = wanted.clone();
-            if input == Input::None {
+            if !matches!(input, Input::Recording(_) | Input::Playback(_)) {
                 // Its queue empties by itself within a moment.
                 continue;
             }
@@ -182,11 +219,15 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         let of = |worker: &Option<Worker>| match worker {
-            Some(worker) => lock(&worker.status).clone(),
+            Some(worker) => worker.status(),
             None => StreamStatus::Off,
         };
+        let apps = lock(&self.apps).clone();
         Status {
-            inputs: std::array::from_fn(|i| of(&self.inputs[i])),
+            inputs: std::array::from_fn(|i| match &self.devices.inputs[i] {
+                Input::App { .. } | Input::Others => apps[i].clone().unwrap_or(StreamStatus::Starting),
+                _ => of(&self.inputs[i]),
+            }),
             outputs: std::array::from_fn(|i| of(&self.outputs[i])),
         }
     }
@@ -207,7 +248,7 @@ impl Drop for Engine {
         self.shared.stop.store(true, Ordering::Relaxed);
         let workers = self.inputs.iter_mut().chain(&mut self.outputs);
         let stopping: Vec<_> = workers.filter_map(Option::take).map(Worker::stop).collect();
-        for thread in stopping.into_iter().chain(self.mixer.take()) {
+        for thread in stopping.into_iter().chain(self.threads.drain(..)) {
             let _ = thread.join();
         }
     }
@@ -216,7 +257,7 @@ impl Drop for Engine {
 fn mix_forever(shared: &Shared) {
     backend::prepare_audio_thread();
     let mut mixer = Mixer::default();
-    let mut pullers = shared.inputs.clone().map(Puller::new);
+    let mut sources = shared.inputs.clone().map(Source::new);
     let mut inputs = [SILENCE; INPUTS];
     let mut outputs = [SILENCE; MIXES];
     let mut settings = lock(&shared.settings).clone();
@@ -237,8 +278,9 @@ fn mix_forever(shared: &Shared) {
                 settings = latest.clone();
             }
         }
-        for (puller, block) in pullers.iter_mut().zip(&mut inputs) {
-            puller.pull(block);
+        for ((source, apps), block) in sources.iter_mut().zip(&shared.apps).zip(&mut inputs) {
+            source.follow(apps);
+            source.pull(block);
         }
         let levels = mixer.process(&inputs, &settings, &mut outputs);
         for (ring, block) in shared.outputs.iter().zip(&outputs) {
@@ -252,11 +294,48 @@ fn mix_forever(shared: &Shared) {
         raise(&shared.channel_peaks, &levels.channels);
         raise(&shared.mix_peaks, &levels.mixes);
         shared.ducked.store(levels.ducked, Ordering::Relaxed);
+        shared.duck_gain.store(levels.duck_gain.to_bits(), Ordering::Relaxed);
     }
 }
 
-/// Keeps one device running, trying again whenever it goes away.
-struct Worker {
+/// Everything that comes in on one input: a device, or any number of apps.
+struct Source {
+    device: Puller,
+    rings: Rings,
+    apps: Vec<(Arc<Ring>, Puller)>,
+}
+
+impl Source {
+    fn new(device: Arc<Ring>) -> Self {
+        Self { device: Puller::new(device), rings: Rings::default(), apps: Vec::new() }
+    }
+
+    fn follow(&mut self, latest: &Mutex<Rings>) {
+        let Ok(latest) = latest.try_lock() else { return };
+        if Arc::ptr_eq(&self.rings, &latest) {
+            return;
+        }
+        self.rings = latest.clone();
+        self.apps.retain(|(ring, _)| self.rings.iter().any(|r| Arc::ptr_eq(r, ring)));
+        for ring in self.rings.iter() {
+            if !self.apps.iter().any(|(r, _)| Arc::ptr_eq(r, ring)) {
+                self.apps.push((ring.clone(), Puller::new(ring.clone())));
+            }
+        }
+    }
+
+    fn pull(&mut self, block: &mut [Frame; BLOCK]) {
+        self.device.pull(block);
+        for (_, app) in &mut self.apps {
+            let mut own = SILENCE;
+            app.pull(&mut own);
+            block.iter_mut().flatten().zip(own.iter().flatten()).for_each(|(sum, s)| *sum += s);
+        }
+    }
+}
+
+/// Keeps one device or app running, trying again whenever it goes away.
+pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<StreamStatus>>,
     thread: JoinHandle<()>,
@@ -264,7 +343,7 @@ struct Worker {
 
 impl Worker {
     /// `before` is the thread that used the same queue, which has to finish first.
-    fn start(
+    pub fn start(
         before: Option<JoinHandle<()>>,
         mut stream: impl FnMut(&Run) -> Result<(), backend::Failure> + Send + 'static,
     ) -> Self {
@@ -293,17 +372,21 @@ impl Worker {
         Self { stop, status, thread }
     }
 
-    fn stop(self) -> JoinHandle<()> {
+    pub fn status(&self) -> StreamStatus {
+        lock(&self.status).clone()
+    }
+
+    pub fn stop(self) -> JoinHandle<()> {
         self.stop.store(true, Ordering::Relaxed);
         self.thread
     }
 }
 
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+pub(crate) fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
     std::thread::Builder::new().name(format!("b3r-{name}")).spawn(run).expect("Windows can start a thread")
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -315,7 +398,7 @@ mod tests {
     #[test]
     fn mixes_in_real_time_and_stops_cleanly() {
         let mut settings = Settings::default();
-        let mut engine = Engine::start(&settings);
+        let mut engine = Engine::start(&settings, std::env::temp_dir().join("b3r-mix-no-volumes.json"));
         settings.apply(Action::SetOutput {
             slot: OutputSlot::Stream,
             device: Some(DeviceRef { id: "none".into(), name: "none".into() }),
