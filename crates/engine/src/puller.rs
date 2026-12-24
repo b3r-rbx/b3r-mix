@@ -191,10 +191,7 @@ mod tests {
 
     /// The biggest jump between neighbours. For the test sine it is about 0.066.
     fn roughest(frames: &[Frame]) -> f32 {
-        frames
-            .windows(2)
-            .map(|w| (w[1][0] - w[0][0]).abs())
-            .fold(0.0, f32::max)
+        frames.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max)
     }
 
     #[test]

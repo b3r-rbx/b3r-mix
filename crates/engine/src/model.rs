@@ -153,10 +153,7 @@ impl Default for Presets {
         const OFF: bool = false;
         let clean = CleanupPair {
             voicemod: Cleanup::OFF,
-            backup: Cleanup {
-                noise: Noise { on: true, ..Cleanup::OFF.noise },
-                ..Cleanup::OFF
-            },
+            backup: Cleanup { noise: Noise { on: true, ..Cleanup::OFF.noise }, ..Cleanup::OFF },
         };
         let scene = |mix| Scene { mix, clean };
         Self {
@@ -227,11 +224,7 @@ impl Hotkeys {
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Self {
-            mic: "Ctrl+Alt+KeyM".into(),
-            discord: "Ctrl+Alt+KeyD".into(),
-            backup: "Ctrl+Alt+KeyB".into(),
-        }
+        Self { mic: "Ctrl+Alt+KeyM".into(), discord: "Ctrl+Alt+KeyD".into(), backup: "Ctrl+Alt+KeyB".into() }
     }
 }
 
@@ -268,13 +261,8 @@ pub enum InputSlot {
 }
 
 impl InputSlot {
-    pub const ALL: [InputSlot; 5] = [
-        InputSlot::Voicemod,
-        InputSlot::Backup,
-        InputSlot::Game,
-        InputSlot::Discord,
-        InputSlot::Music,
-    ];
+    pub const ALL: [InputSlot; 5] =
+        [InputSlot::Voicemod, InputSlot::Backup, InputSlot::Game, InputSlot::Discord, InputSlot::Music];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -286,8 +274,7 @@ pub enum OutputSlot {
 }
 
 impl OutputSlot {
-    pub const ALL: [OutputSlot; MIXES] =
-        [OutputSlot::Headphones, OutputSlot::Stream, OutputSlot::Discord];
+    pub const ALL: [OutputSlot; MIXES] = [OutputSlot::Headphones, OutputSlot::Stream, OutputSlot::Discord];
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -448,10 +435,7 @@ mod tests {
     #[test]
     fn settings_survive_saving_and_missing_parts_use_defaults() {
         let mut s = Settings::default();
-        s.apply(Action::SetInput {
-            slot: InputSlot::Music,
-            input: Input::App { exe: "Spotify.exe".into() },
-        });
+        s.apply(Action::SetInput { slot: InputSlot::Music, input: Input::App { exe: "Spotify.exe".into() } });
         s.apply(Action::SetOutput {
             slot: OutputSlot::Stream,
             device: Some(DeviceRef { id: "x".into(), name: "Cable".into() }),

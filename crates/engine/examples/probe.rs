@@ -36,7 +36,11 @@ fn main() -> Result<(), String> {
             play(name, number(seconds)?, move |time| (time * hz * TAU).sin() * volume)
         }
         ["beep", name, seconds] => play(name, number(seconds)?, |time| {
-            if time % 0.5 < 0.05 { (time * 1000.0 * TAU).sin() * 0.5 } else { 0.0 }
+            if time % 0.5 < 0.05 {
+                (time * 1000.0 * TAU).sin() * 0.5
+            } else {
+                0.0
+            }
         }),
         ["listen", kind, name, seconds, ref tones @ ..] => {
             let tones = tones.iter().map(|t| number(t)).collect::<Result<Vec<_>, _>>()?;
@@ -81,9 +85,8 @@ fn play(name: &str, seconds: f64, wave: impl Fn(f64) -> f64 + Send + 'static) ->
             let mut made = 0u64;
             while start.elapsed().as_secs_f64() < seconds {
                 let due = (start.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as u64 + 480;
-                let frames: Vec<Frame> = (made..due)
-                    .map(|n| [wave(n as f64 / SAMPLE_RATE as f64) as f32; 2])
-                    .collect();
+                let frames: Vec<Frame> =
+                    (made..due).map(|n| [wave(n as f64 / SAMPLE_RATE as f64) as f32; 2]).collect();
                 ring.push(&frames);
                 made = due;
                 std::thread::sleep(Duration::from_millis(5));
@@ -147,10 +150,8 @@ fn delay(first: &Input, second: &Input, seconds: f64) -> Result<(), String> {
         (a.join().expect("the first recording ends"), b)
     });
     let (a, b) = (a?, b?);
-    let mut delays: Vec<f64> = a
-        .iter()
-        .filter_map(|a| b.iter().map(|b| b - a).find(|d| (-0.02..0.4).contains(d)))
-        .collect();
+    let mut delays: Vec<f64> =
+        a.iter().filter_map(|a| b.iter().map(|b| b - a).find(|d| (-0.02..0.4).contains(d))).collect();
     delays.sort_by(f64::total_cmp);
     let middle = delays.get(delays.len() / 2).ok_or("heard no beeps")?;
     println!("{}", serde_json::json!({ "ms": round(middle * 1000.0), "beeps": delays.len() }));

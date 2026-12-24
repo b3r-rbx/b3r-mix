@@ -20,11 +20,7 @@ pub struct VoiceDetector {
 
 impl Default for VoiceDetector {
     fn default() -> Self {
-        Self {
-            floor_db: -60.0,
-            level_db: -90.0,
-            hold: 0.0,
-        }
+        Self { floor_db: -60.0, level_db: -90.0, hold: 0.0 }
     }
 }
 

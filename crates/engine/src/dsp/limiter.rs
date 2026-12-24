@@ -11,10 +11,7 @@ pub struct Limiter {
 
 impl Default for Limiter {
     fn default() -> Self {
-        Self {
-            gain: 1.0,
-            release: smoothing(120.0),
-        }
+        Self { gain: 1.0, release: smoothing(120.0) }
     }
 }
 

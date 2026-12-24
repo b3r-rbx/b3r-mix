@@ -31,7 +31,9 @@ pub enum StreamStatus {
     Running,
     /// Unplugged, or the app isn't open. It starts by itself once it's back.
     Missing,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -298,10 +300,7 @@ impl Worker {
 }
 
 fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
-    std::thread::Builder::new()
-        .name(format!("b3r-{name}"))
-        .spawn(run)
-        .expect("Windows can start a thread")
+    std::thread::Builder::new().name(format!("b3r-{name}")).spawn(run).expect("Windows can start a thread")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

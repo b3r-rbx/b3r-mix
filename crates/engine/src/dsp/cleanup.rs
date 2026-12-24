@@ -105,10 +105,8 @@ impl Active {
         }
         for (n, dry) in self.previous.iter().enumerate() {
             let wet = [clean[0][n] / 32768.0, clean[1][n] / 32768.0];
-            self.ready.push_back([
-                dry[0] + (wet[0] - dry[0]) * strength,
-                dry[1] + (wet[1] - dry[1]) * strength,
-            ]);
+            self.ready
+                .push_back([dry[0] + (wet[0] - dry[0]) * strength, dry[1] + (wet[1] - dry[1]) * strength]);
         }
         std::mem::swap(&mut self.previous, &mut self.waiting);
         self.waiting.clear();
@@ -319,9 +317,7 @@ mod tests {
         let input = sine(0.3, 1.0);
         let best = (delay - 50..delay + 50)
             .max_by(|a, b| {
-                let score = |d: usize| -> f32 {
-                    (20_000..40_000).map(|n| raw[n][0] * input[n - d][0]).sum()
-                };
+                let score = |d: usize| -> f32 { (20_000..40_000).map(|n| raw[n][0] * input[n - d][0]).sum() };
                 score(*a).total_cmp(&score(*b))
             })
             .unwrap();

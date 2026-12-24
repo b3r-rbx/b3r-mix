@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, normalize } from 'node:path';
+import { extname, join } from 'node:path';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -15,7 +15,8 @@ let server, browser, page, problems;
 
 before(async () => {
   server = createServer(async (request, response) => {
-    const path = normalize(new URL(request.url, 'http://x').pathname);
+    // Parsing the address also resolves any "..".
+    const path = new URL(request.url, 'http://x').pathname;
     try {
       const body = await readFile(join(here, '../ui', path === '/' ? 'index.html' : path));
       response.writeHead(200, { 'content-type': types[extname(path)] ?? 'text/html' }).end(body);

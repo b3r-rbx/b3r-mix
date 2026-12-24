@@ -13,9 +13,7 @@ pub struct Ring {
 
 impl Default for Ring {
     fn default() -> Self {
-        Self {
-            frames: Mutex::new(VecDeque::with_capacity(CAPACITY)),
-        }
+        Self { frames: Mutex::new(VecDeque::with_capacity(CAPACITY)) }
     }
 }
 

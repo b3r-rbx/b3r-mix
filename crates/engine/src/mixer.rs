@@ -3,9 +3,7 @@
 use crate::dsp::cleanup::CleanupChain;
 use crate::dsp::duck::{Ducker, VoiceDetector};
 use crate::dsp::limiter::Limiter;
-use crate::model::{
-    MicSource, Settings, CHANNELS, DISCORD, DISCORD_MIX, GAME, MIC, MIXES, MUSIC, STREAM,
-};
+use crate::model::{MicSource, Settings, CHANNELS, DISCORD, DISCORD_MIX, GAME, MIC, MIXES, MUSIC, STREAM};
 use crate::{peak, Frame, BLOCK};
 
 pub const INPUTS: usize = 5;
@@ -64,10 +62,7 @@ impl Mixer {
         settings: &Settings,
         outputs: &mut [Block; MIXES],
     ) -> Levels {
-        let mut levels = Levels {
-            inputs: std::array::from_fn(|i| peak(&inputs[i])),
-            ..Levels::default()
-        };
+        let mut levels = Levels { inputs: std::array::from_fn(|i| peak(&inputs[i])), ..Levels::default() };
 
         let mic = self.mic(&inputs[0], &inputs[1], settings);
         let mic_heard = !settings.muted[MIC]
@@ -94,11 +89,7 @@ impl Mixer {
             *out = SILENCE;
             for (c, channel) in channels.iter().enumerate() {
                 let cell = settings.live.mix[c][m];
-                let target = if cell.on && !settings.muted[c] {
-                    volume_gain(cell.vol)
-                } else {
-                    0.0
-                };
+                let target = if cell.on && !settings.muted[c] { volume_gain(cell.vol) } else { 0.0 };
                 let from = std::mem::replace(&mut self.gains[c][m], target);
                 add(out, channel, from, target);
             }
@@ -166,7 +157,12 @@ mod tests {
 
     /// Runs with a constant value on each input, which makes it easy to see what
     /// went where, and returns the end of the last block.
-    fn run(mixer: &mut Mixer, settings: &Settings, inputs: [f32; INPUTS], blocks: usize) -> ([f32; MIXES], Levels) {
+    fn run(
+        mixer: &mut Mixer,
+        settings: &Settings,
+        inputs: [f32; INPUTS],
+        blocks: usize,
+    ) -> ([f32; MIXES], Levels) {
         let inputs = inputs.map(|v| [[v, v]; BLOCK]);
         let mut outputs = [SILENCE; MIXES];
         let mut levels = Levels::default();
@@ -226,8 +222,8 @@ mod tests {
         inputs[4] = [[0.4, 0.4]; BLOCK];
         let mut outputs = [SILENCE; MIXES];
         let mut hear = |mixer: &mut Mixer, voice: f32, blocks: usize, s: &Settings| {
-            for n in 0..BLOCK {
-                inputs[0][n] = [(n as f32 * 0.2).sin() * voice; 2];
+            for (n, frame) in inputs[0].iter_mut().enumerate() {
+                *frame = [(n as f32 * 0.2).sin() * voice; 2];
             }
             let mut levels = Levels::default();
             for _ in 0..blocks {

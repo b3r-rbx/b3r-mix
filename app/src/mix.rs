@@ -145,10 +145,8 @@ impl Mix {
             Input::Recording(device) => device.name.to_lowercase().contains("voicemod"),
             _ => false,
         };
-        let broken = matches!(
-            self.status().inputs[slot],
-            StreamStatus::Missing | StreamStatus::Failed { .. }
-        );
+        let broken =
+            matches!(self.status().inputs[slot], StreamStatus::Missing | StreamStatus::Failed { .. });
         broken || (is_voicemod && !self.voicemod_open)
     }
 }

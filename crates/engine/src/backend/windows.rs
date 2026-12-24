@@ -7,8 +7,8 @@ use crate::{Frame, SAMPLE_RATE};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use wasapi::{
-    AudioClient, Device, DeviceEnumerator, DeviceState, Direction, SampleType, StreamMode,
-    WasapiError, WaveFormat,
+    AudioClient, Device, DeviceEnumerator, DeviceState, Direction, SampleType, StreamMode, WasapiError,
+    WaveFormat,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -73,22 +73,15 @@ fn find_device(wanted: &DeviceRef, direction: Direction) -> Result<Device, Failu
             return Ok(device);
         }
     }
-    Ok(enumerator
-        .get_device_collection(direction)?
-        .get_device_with_name(&wanted.name)?)
+    Ok(enumerator.get_device_collection(direction)?.get_device_with_name(&wanted.name)?)
 }
 
 pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
-    let mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: CAPTURE_BUFFER,
-    };
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: CAPTURE_BUFFER };
     let mut app = None;
     let mut client = match input {
         Input::None => return Ok(()),
-        Input::Recording(device) => {
-            find_device(device, Direction::Capture)?.get_iaudioclient()?
-        }
+        Input::Recording(device) => find_device(device, Direction::Capture)?.get_iaudioclient()?,
         Input::Playback(device) => find_device(device, Direction::Render)?.get_iaudioclient()?,
         Input::App { exe } => {
             let pid = main_process(&processes(), exe).ok_or(Failure::Missing)?;
@@ -137,10 +130,7 @@ pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
 
 pub fn render(device: &DeviceRef, puller: &mut Puller, run: &Run) -> Result<(), Failure> {
     let mut client = find_device(device, Direction::Render)?.get_iaudioclient()?;
-    let mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: RENDER_BUFFER,
-    };
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: RENDER_BUFFER };
     client.initialize_client(&format(), Direction::Render, mode, None)?;
     let event = client.set_get_eventhandle()?;
     let writer = client.get_audiorenderclient()?;
@@ -207,10 +197,7 @@ fn read_devices() -> Result<DeviceList, WasapiError> {
     let mut apps: Vec<AppInfo> = Vec::new();
 
     let mut side = |direction: Direction| -> Result<Vec<DeviceInfo>, WasapiError> {
-        let default = enumerator
-            .get_default_device(direction)
-            .and_then(|d| d.get_id())
-            .ok();
+        let default = enumerator.get_default_device(direction).and_then(|d| d.get_id()).ok();
         let mut found = Vec::new();
         for device in &enumerator.get_device_collection(direction)? {
             let Ok(device) = device else { continue };
@@ -227,18 +214,11 @@ fn read_devices() -> Result<DeviceList, WasapiError> {
                     match known {
                         Some(app) if app.plays_on.contains(&id) => {}
                         Some(app) => app.plays_on.push(id.clone()),
-                        None => apps.push(AppInfo {
-                            exe: process.exe.clone(),
-                            plays_on: vec![id.clone()],
-                        }),
+                        None => apps.push(AppInfo { exe: process.exe.clone(), plays_on: vec![id.clone()] }),
                     }
                 }
             }
-            found.push(DeviceInfo {
-                is_default: default.as_ref() == Some(&id),
-                id,
-                name,
-            });
+            found.push(DeviceInfo { is_default: default.as_ref() == Some(&id), id, name });
         }
         Ok(found)
     };
@@ -252,10 +232,7 @@ fn read_devices() -> Result<DeviceList, WasapiError> {
 /// Every process with a volume slider on this device.
 fn playing_processes(device: &Device) -> HashSet<u32> {
     let mut found = HashSet::new();
-    let Ok(sessions) = device
-        .get_iaudiosessionmanager()
-        .and_then(|m| m.get_audiosessionenumerator())
-    else {
+    let Ok(sessions) = device.get_iaudiosessionmanager().and_then(|m| m.get_audiosessionenumerator()) else {
         return found;
     };
     for index in 0..sessions.get_count().unwrap_or(0) {

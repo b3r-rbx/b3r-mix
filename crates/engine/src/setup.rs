@@ -79,7 +79,10 @@ mod tests {
             apps: vec![],
         };
         let devices = first_devices(&list);
-        assert_eq!(devices.inputs[0], Input::Recording(device("Microphone (Voicemod Virtual Audio Device (WDM))")));
+        assert_eq!(
+            devices.inputs[0],
+            Input::Recording(device("Microphone (Voicemod Virtual Audio Device (WDM))"))
+        );
         assert_eq!(devices.inputs[1], Input::Recording(device("Microphone (HyperX QuadCast)")));
         assert_eq!(devices.outputs[0], Some(device("Monitor (NVIDIA High Definition Audio)")));
         assert_eq!(devices.outputs[1], None);
@@ -87,12 +90,12 @@ mod tests {
 
     #[test]
     fn a_mix_that_would_hear_itself_is_found() {
-        let mut devices = Devices::default();
-        devices.outputs = [
-            Some(device("Headset (WH-1000XM4)")),
-            Some(device("CABLE-B Input (VB-Audio Cable B)")),
-            Some(device("CABLE Input (VB-Audio Virtual Cable)")),
+        let outputs = [
+            "Headset (WH-1000XM4)",
+            "CABLE-B Input (VB-Audio Cable B)",
+            "CABLE Input (VB-Audio Virtual Cable)",
         ];
+        let mut devices = Devices { outputs: outputs.map(|name| Some(device(name))), ..Devices::default() };
         devices.inputs[1] = Input::Recording(device("Headset (WH-1000XM4)"));
         devices.inputs[2] = Input::Recording(device("CABLE-A Output (VB-Audio Cable A)"));
         assert_eq!(loops(&devices), [false; 3]);
