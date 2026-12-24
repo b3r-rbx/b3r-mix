@@ -43,9 +43,7 @@ jobs:
           if-no-files-found: error
 
       - name: Install a virtual cable
-        run: |
-          choco install vb-cable --yes --no-progress
-          Start-Service AudioEndpointBuilder, Audiosrc
+        run: ./tests/install-cable.ps1 *>&1 | Tee-Object tests.log -Append
 
       - name: Test the finished app with real sound
         run: |
@@ -64,7 +62,7 @@ jobs:
         run: |
           kind=${{ job.status == 'success' && 'notice' || 'error' }}
           text=$(grep -E '# b3r Mix|^(not )?ok ' tests.log || true)
-          [ $kind = error ] && text=$(tail -c 12000 tests.log)
+          [ $kind = error ] && text=$(tail -c 6000 tests.log)
           text=${text//'%'/'%25'}; text=${text//$'\r'/}; text=${text//$'\n'/'%0A'}
           echo "::$kind title=Test results::$text"
 
