@@ -19,22 +19,28 @@ Windows may warn about an unknown publisher, because the installer isn't signed.
 
 ## Set up the sound
 
-b3r Mix needs virtual cables: devices that carry sound from one app to another. The
-free [VB-CABLE](https://vb-audio.com/Cable/) is one cable, and the same page has more.
+You need [Steam](https://store.steampowered.com/about/), opened at least once. It brings
+the signed audio driver that b3r Mix's own cables run on.
 
-| Cable | What plays into it | Who listens to it |
-|---|---|---|
-| 1 | Games: make it the default output in Windows | b3r Mix, as **Game** |
-| 2 | Discord and your music app: pick it for each in the Windows volume mixer | b3r Mix, which can tell the two apps apart |
-| 3 | b3r Mix, **Stream mix** | OBS, as an audio input capture |
-| 4 | b3r Mix, **Discord mix** | Discord, as its microphone |
+1. Leave your game, Discord and music on your headphones, as they are. b3r Mix sets how
+   loud each one is there. They play straight to your headphones, without any delay.
+2. In Voicemod, pick your real mic as the input.
+3. In b3r Mix, press **Sound setup** at the bottom, check your headphones and mics, and
+   press **Add the cables**. Windows asks for your permission.
+4. In Discord, under Voice & Video, choose **b3r Mix Discord** as the input device. If
+   you send games or music to your friends, turn off Discord's noise suppression too, or
+   it removes them.
+5. In OBS, add an Audio Input Capture and choose **b3r Mix Stream**. Turn off OBS's own
+   Desktop Audio and Mic, or viewers hear everything twice.
 
-Three cables are enough if you send games into cable 2 as well, and pick the game by
-name under **Game**.
+In the Windows sound settings, under Communications, choose "Do nothing", or Windows
+lowers other sounds during calls.
 
-Then press **Sound setup** at the bottom of b3r Mix and choose the devices. In
-Voicemod, pick your real mic as the input. In the Windows sound settings, under
-Communications, choose "Do nothing", or Windows lowers other sounds during calls.
+**Game** starts as "All other apps", which is everything that isn't chosen for Discord or
+Music. Pick one game there if you don't want to stream the rest.
+
+While b3r Mix is open, it is in charge of the volumes in the Windows volume mixer. It puts
+them back when you close it. Uninstalling b3r Mix also takes its cables away.
 
 ## How it works
 
@@ -44,6 +50,10 @@ Communications, choose "Do nothing", or Windows lowers other sounds during calls
 | `app` | The Windows app around it, made with Tauri: settings, hotkeys and the window |
 | `ui` | The screen, in plain HTML, CSS and JavaScript |
 | `tests` | Clicks through the screen, and a test of the finished app with real sound |
+
+The cables are extra copies of the "Steam Streaming Microphone" driver under b3r Mix's
+name. Windows only loads drivers signed by Microsoft, and that one is. It is used from
+where Steam put it and isn't part of this repository.
 
 Settings are kept in `%APPDATA%\com.b3r.mix\settings.json`.
 

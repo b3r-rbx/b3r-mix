@@ -36,8 +36,8 @@ jobs:
         if: steps.steam.outputs.cache-hit != 'true'
         run: |
           Invoke-WebRequest https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe -OutFile $env:RUNNER_TEMP/SteamSetup.exe
-          Start-Process $env:RUNNER_TEMP/SteamSetup.exe /S -Wait
-          Start-Process "${env:ProgramFiles(x86)}/Steam/steam.exe" -silent
+          Start-Process $env:RUNNER_TEMP/SteamSetup.exe '/S' -Wait
+          Start-Process "${env:ProgramFiles(x86)}/Steam/steam.exe" '-silent'
 
       - name: Install tools
         run: npm ci
