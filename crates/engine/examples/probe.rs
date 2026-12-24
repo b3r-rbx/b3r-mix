@@ -102,6 +102,8 @@ fn play(name: &str, seconds: f64, wave: impl Fn(f64) -> f64 + Send + 'static) ->
     {
         let (ring, stop) = (ring.clone(), stop.clone());
         std::thread::spawn(move || {
+            // Otherwise a busy machine makes gaps that nothing after this could fill.
+            backend::prepare_audio_thread();
             let start = Instant::now();
             let mut made = 0u64;
             while start.elapsed().as_secs_f64() < seconds {
@@ -117,7 +119,8 @@ fn play(name: &str, seconds: f64, wave: impl Fn(f64) -> f64 + Send + 'static) ->
     }
     backend::prepare_audio_thread();
     let device = DeviceRef { id: String::new(), name: name.into() };
-    backend::render(&device, &mut Puller::new(ring), &Run { stop: &stop, started: &|| {} }).map_err(explain)
+    backend::render(&device, &mut Puller::steady(ring), &Run { stop: &stop, started: &|| {} })
+        .map_err(explain)
 }
 
 /// Records for a while. Also gives the time of the first frame, in seconds after
