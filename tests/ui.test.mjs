@@ -82,6 +82,24 @@ test('blocks turn on and off, and volumes move', async () => {
   assert.equal((await settings()).live.mix[4][2].on, true);
 });
 
+test('quick changes add up', async () => {
+  // Faster than anyone's hands, so that no answer comes back in between.
+  await page.evaluate(() => {
+    const find = (name) => document.querySelector(`[aria-label="${name}"]`);
+    const move = (name, value) => { find(name).value = value; find(name).dispatchEvent(new Event('input')); };
+    find('Music to Voice chat').click();
+    move('Music volume in Voice chat', 50);
+    find('Lower music when I talk').click();
+    move('Lower music to, percent of its normal volume', 60);
+    for (let clicks = 0; clicks < 2; clicks++) find('Game to Stream').click();
+  });
+  await page.waitForFunction(() => window.fake.calls.length >= 7);
+  const { live, duck } = await settings();
+  assert.deepEqual(live.mix[3][2], { on: true, vol: 50 });
+  assert.deepEqual(live.mix[1][1], { on: true, vol: 60 });
+  assert.deepEqual(duck, { on: false, to: 60 });
+});
+
 test('everything fits on a 1080p screen', async () => {
   await connect();
   const { tall, wide } = await page.evaluate(() => ({ tall: document.documentElement.scrollHeight - innerHeight, wide: document.documentElement.scrollWidth - innerWidth }));

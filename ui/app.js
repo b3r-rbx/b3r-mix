@@ -110,11 +110,21 @@ const silence = () => ({ inputs: INPUTS.map(() => 0), channels: CHANNELS.map(() 
 let heard = silence();
 const clippedUntil = OUTPUTS.map(() => 0);
 
-async function act(action) {
-  render(await invoke('act', { action }));
+let done = Promise.resolve();
+/** Changes something. Only one at a time, so that a function finds what the last one did. */
+function act(action) {
+  const change = async () => render(await invoke('act', { action: typeof action === 'function' ? action() : action }));
+  const next = done.then(change);
+  done = next.catch(() => {});
+  return next;
 }
 
 // The mixer
+
+function setCell(channel, output, patch) {
+  const cell = view.settings.live.mix[channel][output];
+  return { type: 'setCell', channel, output, cell: { ...cell, ...patch(cell) } };
+}
 
 const heads = MIXES.map((mix, o) => {
   const who = el('span', { className: 'who' });
@@ -137,16 +147,16 @@ const rows = CHANNELS.map((channel, c) => {
   const mute = el('button', { className: 'mute', onclick: () => act({ type: 'toggleMute', channel: c }) });
   const lead = el('div', { className: 'lead' }, icon(channel.icon, 34, 1.9), el('div', {}, el('h3', {}, channel.name), source, level.node), mute);
   const cells = MIXES.map((mix, o) => {
-    const change = (patch) => act({ type: 'setCell', channel: c, output: o, cell: { ...view.settings.live.mix[c][o], ...patch } });
+    const change = (patch) => act(() => setCell(c, o, patch));
     const word = el('span');
     const number = el('span', { className: 'number' });
     const cellLevel = meter();
-    const toggle = el('button', { onclick: () => change({ on: !view.settings.live.mix[c][o].on }) },
+    const toggle = el('button', { onclick: () => change(({ on }) => ({ on: !on })) },
       icon('M12 3v9M6.5 6.8a8 8 0 1 0 11 0', 22, 2.4), el('span', { className: 'mixname' }, mix.short), word);
     toggle.setAttribute('aria-label', `${channel.name} to ${mix.name}`);
     const volume = slider({
       label: `${channel.name} volume in ${mix.name}`,
-      oninput: (vol) => { number.textContent = vol; change({ vol }); },
+      oninput: (vol) => { number.textContent = vol; change(() => ({ vol })); },
     });
     const node = el('div', { className: 'cell' }, el('div', { className: 'cell-top' }, toggle, number), volume.node, cellLevel.node);
     return { node, word, number, toggle, volume, level: cellLevel };
@@ -227,21 +237,18 @@ const showSource = segments($('sources'), SOURCES, (source) => act({ type: 'setS
 $('undo').addEventListener('click', () => act({ type: 'undoChanges' }));
 $('save').addEventListener('click', () => act({ type: 'savePreset' }));
 $('use-backup').addEventListener('click', () => act({ type: 'setSource', source: 'backup' }));
-$('hear').addEventListener('click', () => {
-  const cell = view.settings.live.mix[MIC][HEADPHONES];
-  act({ type: 'setCell', channel: MIC, output: HEADPHONES, cell: { ...cell, on: !cell.on } });
-});
+$('hear').addEventListener('click', () => act(() => setCell(MIC, HEADPHONES, ({ on }) => ({ on: !on }))));
 
 const cleanup = () => view.settings.live.clean[view.settings.source];
-function setCleaner(id, patch) {
+const setCleaner = (id, patch) => act(() => {
   const current = cleanup();
-  return act({ type: 'setCleanup', source: view.settings.source, cleanup: { ...current, [id]: { ...current[id], ...patch } } });
-}
+  return { type: 'setCleanup', source: view.settings.source, cleanup: { ...current, [id]: { ...current[id], ...patch(current[id]) } } };
+});
 
 const cleaners = CLEANERS.map((cleaner) => {
   const button = el('button', {
     title: 'Right-click to adjust',
-    onclick: () => setCleaner(cleaner.id, { on: !cleanup()[cleaner.id].on }),
+    onclick: () => setCleaner(cleaner.id, ({ on }) => ({ on: !on })),
     oncontextmenu: () => openTuner(cleaner, button),
   }, cleaner.name);
   $('cleaners').append(button);
@@ -268,7 +275,7 @@ function openTuner(cleaner, button) {
   const sliders = cleaner.sliders.map(({ key, label, unit, signed, off, ...range }) => {
     const number = el('span', { className: 'number' });
     const show = (value) => setText(number, !value && off ? off : `${signed && value > 0 ? '+' : ''}${value}${unit}`.replace('-', '−'));
-    const control = slider({ ...range, label, oninput: (value) => { show(value); setCleaner(cleaner.id, { [key]: value }); } });
+    const control = slider({ ...range, label, oninput: (value) => { show(value); setCleaner(cleaner.id, () => ({ [key]: value })); } });
     const node = el('div', {}, el('div', { className: 'line baseline' }, el('span', { className: 'strong' }, label), number), control.node);
     return { node, set: (settings) => { control.set(settings[key]); show(settings[key]); } };
   });
@@ -381,10 +388,11 @@ function renderTrial() {
 
 // Lowering the music
 
-$('duck').addEventListener('click', () => act({ type: 'setDuck', duck: { ...view.settings.duck, on: !view.settings.duck.on } }));
+const setDuck = (patch) => act(() => ({ type: 'setDuck', duck: { ...view.settings.duck, ...patch(view.settings.duck) } }));
+$('duck').addEventListener('click', () => setDuck(({ on }) => ({ on: !on })));
 const duckSlider = slider({
   label: 'Lower music to, percent of its normal volume',
-  oninput: (to) => { showDuck({ ...view.settings.duck, to }); act({ type: 'setDuck', duck: { ...view.settings.duck, to } }); },
+  oninput: (to) => { showDuck({ ...view.settings.duck, to }); setDuck(() => ({ to })); },
 });
 $('duck-slider').replaceWith(Object.assign(duckSlider.node, { className: 'slider music' }));
 
@@ -477,7 +485,7 @@ function echoText({ program, channel, now }) {
   if (program === 'nvidia') return `Your voice ${now ? 'is' : 'would be'} in your NVIDIA replays twice, because Hear myself is on.`;
   return `${program === 'discord' ? 'Your friends' : 'Other Roblox players'} ${now ? 'hear' : 'would hear'} themselves, because ${CHANNELS[channel].name} is on under Voice chat.`;
 }
-const stopEcho = ({ channel, output }) => act({ type: 'setCell', channel, output, cell: { ...view.settings.live.mix[channel][output], on: false } });
+const stopEcho = ({ channel, output }) => act(() => setCell(channel, output, () => ({ on: false })));
 
 const wrongMic = {
   voicemod: (device) => `Voicemod listens to ${device}. Choose your real mic there.`,
