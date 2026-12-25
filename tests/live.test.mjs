@@ -401,6 +401,7 @@ test('a key opens the mic in every app at once', async () => {
   await tab('Voice');
   await turn('Noise removal', false);
   await button('Push to talk').click();
+  await page.locator('#pick-key:focus', { hasText: 'Press a key' }).waitFor();
   await page.keyboard.press('F8');
   await text('Hold F8 to talk').waitFor();
   await text('Your mic is closed').waitFor();
@@ -447,7 +448,8 @@ test('a mic that is too loud is noticed, and can be turned down', async () => {
   await tab('Mixer');
   await sleep(6000);
   assert.ok(!await text('so your voice cracks').isVisible(), 'a normal one is fine');
-  const loud = await pretend('fake-voice.exe', 'tone', headphones, 300, 3, 40);
+  // Muting the game leaves Voicemod alone, so this is all there is to hear.
+  const loud = await pretend('VoicemodV3.exe', 'tone', headphones, 300, 3, 60);
   await button('Mute Game everywhere').click();
   await text('Your mic is too loud, so your voice cracks.').waitFor();
   await shoot('live-too-loud');
