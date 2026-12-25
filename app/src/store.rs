@@ -10,8 +10,15 @@ use std::path::Path;
 pub fn load(file: &Path) -> Option<Settings> {
     let text = fs::read_to_string(file).ok()?;
     match Settings::from_json(&text) {
-        Ok(settings) => Some(settings),
-        Err(_) => {
+        Ok(settings) => {
+            if Settings::is_older(&text) {
+                // In case someone goes back to the version they came from.
+                let _ = fs::write(file.with_extension("before-1.0.json"), text);
+            }
+            Some(settings)
+        }
+        Err(e) => {
+            crate::problems::note(format!("the settings couldn't be read: {e}"));
             let _ = fs::rename(file, file.with_extension("broken.json"));
             None
         }
@@ -37,7 +44,7 @@ mod tests {
     use b3rmix_engine::model::Action;
 
     #[test]
-    fn saves_loads_and_sets_broken_files_aside() {
+    fn saves_loads_and_sets_files_aside() {
         let folder = std::env::temp_dir().join(format!("b3r-mix-test-{}", std::process::id()));
         let file = folder.join("settings.json");
         assert!(load(&file).is_none());
@@ -48,6 +55,13 @@ mod tests {
         settings.apply(Action::ToggleMute { channel: 1 });
         save(&file, &settings).unwrap();
         assert_eq!(load(&file), Some(settings));
+        let before = folder.join("settings.before-1.0.json");
+        assert!(!before.exists());
+
+        let old = r#"{ "presets": {}, "preset": "gaming" }"#;
+        fs::write(&file, old).unwrap();
+        assert!(load(&file).is_some());
+        assert_eq!(fs::read_to_string(before).unwrap(), old);
 
         fs::write(&file, "half a fi").unwrap();
         assert!(load(&file).is_none());

@@ -3,14 +3,16 @@
 
 mod hotkeys;
 mod mix;
+mod problems;
 mod store;
 mod update;
 
-use b3rmix_engine::cables::{self, CableError, Cables};
-use b3rmix_engine::engine::{list_devices, put_volumes_back, running_copies, DeviceList, Meters};
-use b3rmix_engine::guide::{Guide, Seen};
+use b3rmix_engine::cables::{self, Cable, CableError};
+use b3rmix_engine::engine::{self, put_volumes_back, running_copies, Meters};
+use b3rmix_engine::guide::Seen;
 use b3rmix_engine::model::{Action, OutputSlot};
 use mix::{Mix, View};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
@@ -28,7 +30,11 @@ const LOOK_FOR_UPDATE: Duration = Duration::from_secs(6 * 60 * 60);
 const TRY_AGAIN: Duration = Duration::from_secs(5 * 60);
 /// Holds the volumes apps had before b3r Mix, for as long as it changes them.
 const VOLUMES: &str = "volumes.json";
-/// The folder for both files, which Tauri names after the app.
+/// What went wrong, for the report about a problem.
+const PROBLEMS: &str = "problems.txt";
+/// How the report is called on the desktop.
+const REPORT: &str = "b3r Mix report.txt";
+/// The folder for these files, which Tauri names after the app.
 const IDENTIFIER: &str = "com.b3r.mix";
 
 pub struct Shared(Mutex<Mix>);
@@ -36,6 +42,15 @@ pub struct Shared(Mutex<Mix>);
 impl Shared {
     pub fn lock(&self) -> MutexGuard<'_, Mix> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Finds out what other apps, Windows and the cables are like now.
+    fn look(&self) -> Result<(), String> {
+        let seen = Seen::now()?;
+        let unsure = self.lock().is_unsure_about_cables(&seen.list);
+        let cables = unsure.then(cables::look);
+        self.lock().see(seen, cables);
+        Ok(())
     }
 }
 
@@ -46,9 +61,10 @@ fn load(shared: State<Shared>) -> View {
 
 #[tauri::command]
 fn act(app: AppHandle, shared: State<Shared>, action: Action) -> View {
-    let is_hotkey = matches!(action, Action::SetHotkey { .. });
+    // The shortcuts were let go while the person pressed new ones.
+    let was_paused = matches!(action, Action::SetHotkey { .. });
     shared.lock().apply(action);
-    if is_hotkey {
+    if was_paused || shared.lock().hotkeys_changed() {
         hotkeys::register(&app);
     }
     shared.lock().view()
@@ -69,54 +85,58 @@ fn meters(shared: State<Shared>) -> Meters {
     shared.lock().meters()
 }
 
+/// Looks around right now, for somebody who just changed something outside.
 #[tauri::command(async)]
-fn devices() -> Result<DeviceList, String> {
-    list_devices()
+fn look(shared: State<Shared>) -> Result<View, String> {
+    shared.look()?;
+    Ok(shared.lock().view())
 }
 
+/// The programs on this PC, by their names in the Start menu.
 #[tauri::command(async)]
-fn cables() -> Cables {
-    cables::look()
+fn installed() -> Vec<String> {
+    engine::installed()
 }
 
-/// Makes b3r Mix's own cables, after Windows asked for permission, and uses them.
+/// Makes the cables that the person needs, after Windows asked for permission, and uses
+/// them. Only a cable that was there before leaves another device alone.
 #[tauri::command(async)]
 fn add_cables(shared: State<Shared>) -> Result<View, String> {
+    let settings = shared.lock().settings().clone();
+    let needed = Cable::needed(&settings);
+    let names: Vec<&str> = needed.iter().map(|cable| cable.id()).collect();
+    let is_mine = |cable: &Cable| cable.fits(&settings) || cables::find(*cable).is_none();
+    let mine: Vec<Cable> = needed.iter().copied().filter(is_mine).collect();
     let defaults = cables::defaults();
-    cables::as_administrator(ADD_CABLES).map_err(CableError::text)?;
-    let mut mix = shared.lock();
-    mix.use_cables();
-    cables::give_defaults_back(defaults, mix.devices());
-    Ok(mix.view())
+    cables::as_administrator(&format!("{ADD_CABLES} {}", names.join(" ")))
+        .map_err(|e| noted(CableError::text(e)))?;
+    {
+        let mut mix = shared.lock();
+        mix.use_cables(&mine);
+        cables::give_defaults_back(defaults, mix.settings());
+    }
+    look(shared)
 }
 
-/// What to choose in other apps, and what they use now.
-#[tauri::command(async)]
-fn guide(shared: State<Shared>) -> Result<Guide, String> {
-    let seen = Seen::now()?;
-    let mut mix = shared.lock();
-    mix.see(seen);
-    Ok(mix.guide())
+/// Keeps a problem for the report, and hands it on.
+fn noted(problem: String) -> String {
+    problems::note(&problem);
+    problem
 }
 
 /// Makes Windows use the headphones or the real mic for apps that don't choose one.
 #[tauri::command(async)]
 fn fix_default(shared: State<Shared>, playback: bool) -> Result<View, String> {
     if let Some(device) = shared.lock().best_default(playback) {
-        cables::use_by_default(device, playback)?;
+        cables::use_by_default(device, playback).map_err(noted)?;
     }
-    let seen = Seen::now()?;
-    let mut mix = shared.lock();
-    mix.see(seen);
-    Ok(mix.view())
+    look(shared)
 }
 
 #[tauri::command(async)]
 fn try_out(shared: State<Shared>, mix: OutputSlot) -> Result<(), String> {
-    let seen = Seen::now()?;
-    let mut shared = shared.lock();
-    shared.see(seen);
-    shared.try_out(mix);
+    shared.look()?;
+    shared.lock().try_out(mix);
     Ok(())
 }
 
@@ -125,37 +145,9 @@ fn stop_trial(shared: State<Shared>) {
     shared.lock().stop_trial();
 }
 
-/// Opens the page on GitHub where the person makes the key for updates.
-#[tauri::command]
-fn open_key_page() {
-    update::open_key_page();
-}
-
-/// Tries a key, and keeps it if it works.
-#[tauri::command(async)]
-fn use_key(shared: State<Shared>, updater: State<Updater>, pasted: String) -> Result<View, String> {
-    let key = update::clean_key(&pasted).ok_or("That isn’t a key. Copy it on GitHub once more.")?;
-    let news = updater.look(key);
-    if let News::BadKey { reason } | News::Failed { reason } = news {
-        return Err(reason);
-    }
-    update::key::write(key).map_err(|e| format!("Windows couldn’t keep the key: {e}"))?;
-    let mut mix = shared.lock();
-    mix.set_news(news);
-    Ok(mix.view())
-}
-
-#[tauri::command(async)]
-fn forget_key(shared: State<Shared>) -> View {
-    update::key::delete();
-    let mut mix = shared.lock();
-    mix.set_news(News::NoKey);
-    mix.view()
-}
-
 #[tauri::command(async)]
 fn look_for_update(shared: State<Shared>, updater: State<Updater>) -> View {
-    let news = look(&updater);
+    let news = updater.look();
     let mut mix = shared.lock();
     mix.set_news(news);
     mix.view()
@@ -164,18 +156,64 @@ fn look_for_update(shared: State<Shared>, updater: State<Updater>) -> View {
 /// Closes b3r Mix, and the installer opens the new version.
 #[tauri::command(async)]
 fn update_now(app: AppHandle, updater: State<Updater>) -> Result<(), String> {
-    updater.install()?;
+    updater.install().map_err(noted)?;
     app.exit(0);
     Ok(())
 }
 
-fn look(updater: &Updater) -> News {
-    update::key::read().map_or(News::NoKey, |key| updater.look(&key))
+/// Puts the report on the desktop, and returns what it's called there.
+#[tauri::command(async)]
+fn save_report(app: AppHandle, shared: State<Shared>) -> Result<&'static str, String> {
+    let _ = shared.look().map_err(noted);
+    let parts = shared.lock().report();
+    let file = app.path().desktop_dir().map(|desktop| desktop.join(REPORT));
+    let saved = file
+        .map_err(|e| e.to_string())
+        .and_then(|file| std::fs::write(file, problems::report(&parts)).map_err(|e| e.to_string()));
+    saved.map(|()| REPORT).map_err(|e| noted(format!("The report couldn’t be saved: {e}")))
 }
+
+/// Opens Steam's own page in the browser.
+#[tauri::command]
+fn get_steam() {
+    open_outside("https://store.steampowered.com/about/".as_ref());
+}
+
+/// Opens the public page of b3r Mix where it says how to ask a question.
+#[tauri::command]
+fn get_help() {
+    open_outside(update::HELP.as_ref());
+}
+
+/// Opens the licences of everything that b3r Mix is made with. The installer puts them
+/// next to it.
+#[tauri::command]
+fn show_licences() {
+    if let Ok(program) = std::env::current_exe() {
+        open_outside(program.with_file_name("licences.txt").as_os_str());
+    }
+}
+
+/// Opens a page or a file in the program that Windows has for it.
+#[cfg(windows)]
+fn open_outside(what: &OsStr) {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::core::w;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let what: Vec<u16> = what.encode_wide().chain([0]).collect();
+    // SAFETY: all texts end with a zero and live until Windows is done with them.
+    unsafe { ShellExecuteW(null_mut(), w!("open"), what.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
+#[cfg(not(windows))]
+fn open_outside(_: &OsStr) {}
 
 fn keep_looking_for_updates(app: AppHandle) {
     loop {
-        let news = look(&app.state::<Updater>());
+        let news = app.state::<Updater>().look();
         let pause = if matches!(news, News::Failed { .. }) { TRY_AGAIN } else { LOOK_FOR_UPDATE };
         app.state::<Shared>().lock().set_news(news);
         std::thread::sleep(pause);
@@ -196,9 +234,7 @@ fn watch(app: AppHandle) {
         let hidden = app.get_webview_window("main").is_none_or(|w| w.is_minimized().unwrap_or(false));
         if !hidden && looked.is_none_or(|at| at.elapsed() > LOOK) {
             looked = Some(Instant::now());
-            if let Ok(seen) = Seen::now() {
-                shared.lock().see(seen);
-            }
+            let _ = shared.look();
         }
         let changed = shared.lock().check();
         if changed {
@@ -212,12 +248,17 @@ fn watch(app: AppHandle) {
 const ADD_CABLES: &str = "--add-cables";
 const REMOVE_CABLES: &str = "--remove-cables";
 const PUT_VOLUMES_BACK: &str = "--put-volumes-back";
+/// Uninstalling a version from before 1.0 asks for this.
 const FORGET_KEY: &str = "--forget-key";
 
-fn job(name: &str) -> Option<i32> {
+fn job(name: &str, others: &[String]) -> Option<i32> {
     let code = |result: Result<(), CableError>| result.map_or_else(CableError::code, |()| 0);
     match name {
-        ADD_CABLES => Some(code(cables::create())),
+        ADD_CABLES => {
+            let named: Vec<Cable> =
+                Cable::ALL.into_iter().filter(|c| others.iter().any(|name| name == c.id())).collect();
+            Some(code(cables::create(if others.is_empty() { &Cable::ALL } else { &named })))
+        }
         REMOVE_CABLES => Some(code(cables::remove())),
         PUT_VOLUMES_BACK => {
             close_window();
@@ -227,7 +268,7 @@ fn job(name: &str) -> Option<i32> {
             Some(0)
         }
         FORGET_KEY => {
-            update::key::delete();
+            update::forget_old_key();
             Some(0)
         }
         _ => None,
@@ -247,7 +288,8 @@ fn close_window() {
 }
 
 fn main() {
-    if let Some(code) = std::env::args().nth(1).and_then(|name| job(&name)) {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = arguments.split_first().and_then(|(name, others)| job(name, others)) {
         std::process::exit(code);
     }
     tauri::Builder::default()
@@ -264,21 +306,23 @@ fn main() {
             act,
             pause_hotkeys,
             meters,
-            devices,
-            cables,
+            look,
+            installed,
             add_cables,
-            guide,
+            get_steam,
+            get_help,
+            show_licences,
             fix_default,
             try_out,
             stop_trial,
-            open_key_page,
-            use_key,
-            forget_key,
             look_for_update,
-            update_now
+            update_now,
+            save_report
         ])
         .setup(|app| {
             let folder = app.path().app_config_dir()?;
+            problems::keep_in(folder.join(PROBLEMS));
+            update::forget_old_key();
             app.manage(Shared(Mutex::new(Mix::start(folder.join("settings.json"), folder.join(VOLUMES)))));
             app.manage(Updater::new(app.path().app_local_data_dir()?.join("updates")));
             hotkeys::register(app.handle());

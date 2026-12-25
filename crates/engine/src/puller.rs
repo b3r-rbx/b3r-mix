@@ -259,6 +259,10 @@ impl Puller {
 
     /// Ends on a short slope, because stopping dead would click.
     fn fade_away(&mut self, out: &mut [Frame]) {
+        // Most queues have nothing to do most of the time.
+        if self.last == [0.0; 2] {
+            return out.fill(self.last);
+        }
         for frame in out {
             self.last = self.last.map(|s| if s.abs() < 1e-5 { 0.0 } else { s * 0.97 });
             *frame = self.last;

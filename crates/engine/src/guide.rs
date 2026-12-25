@@ -5,10 +5,12 @@ use crate::apps::Process;
 use crate::backend;
 use crate::cables::is_poor_default;
 use crate::engine::{list_devices, AppInfo, DeviceInfo, DeviceList};
-use crate::model::{DeviceRef, Devices, Input, InputSlot, Settings, HEADPHONES, MIC, REPLAY, STREAM, VOICE};
+use crate::model::{DeviceRef, Input, Settings, HEADPHONES, MIC, OUTPUTS, REPLAY, STREAM, VOICE};
 use crate::programs::Program;
-use crate::setup::{is_virtual, other_end, real_device, same_cable};
+use crate::setup::{here, is_virtual, other_end, own_mic, same_cable};
 use serde::Serialize;
+
+type Outputs = [Option<DeviceRef>; OUTPUTS];
 
 /// The sound devices, and what other programs do with them.
 #[derive(Clone, Debug, Default)]
@@ -116,16 +118,16 @@ pub struct Guide {
 
 impl Guide {
     pub fn new(settings: &Settings, Seen { list, processes }: &Seen) -> Self {
-        let devices = &settings.devices;
-        let names = Names::new(devices, list);
+        let outputs = settings.outputs();
+        let names = Names::new(settings, &outputs, list);
         let apps: Vec<App> = Program::ALL
             .into_iter()
-            .map(|program| look_at(program, names.wanted_by(program).is_some(), devices, list, processes))
+            .map(|program| look_at(program, names.wanted_by(program).is_some(), &outputs, list, processes))
             .collect();
         Self {
             names,
-            speakers: usual_speakers(devices, list),
-            mic: usual_mic(devices, list),
+            speakers: usual_speakers(&outputs, list),
+            mic: usual_mic(settings, list),
             echoes: apps.iter().filter_map(|app| echo(app, settings)).collect(),
             apps,
         }
@@ -145,11 +147,11 @@ impl Guide {
 }
 
 impl Names {
-    fn new(devices: &Devices, list: &DeviceList) -> Self {
-        let cable = |output: usize| Some(other_end(devices.outputs[output].as_ref()?, list)?.name);
+    fn new(settings: &Settings, outputs: &Outputs, list: &DeviceList) -> Self {
+        let cable = |output: usize| Some(other_end(outputs[output].as_ref()?, list)?.name);
         Self {
-            mic: own_mic(devices, list).map(|mic| mic.name),
-            headphones: devices.outputs[HEADPHONES].as_ref().map(|d| d.name.clone()),
+            mic: own_mic(settings, list).map(|mic| mic.name),
+            headphones: outputs[HEADPHONES].as_ref().map(|d| d.name.clone()),
             stream: cable(STREAM),
             voice: cable(VOICE),
             replay: cable(REPLAY),
@@ -161,34 +163,18 @@ impl Names {
         match program {
             Program::Voicemod => &self.mic,
             Program::Obs => &self.stream,
-            Program::Discord | Program::Roblox => &self.voice,
+            Program::Discord | Program::Roblox | Program::TeamSpeak | Program::Steam => &self.voice,
             Program::Nvidia => &self.replay,
         }
     }
 }
 
-/// The real mic, which is the backup mic in b3r Mix.
-fn own_mic(devices: &Devices, list: &DeviceList) -> Option<DeviceRef> {
-    let chosen = match &devices.inputs[InputSlot::Backup as usize] {
-        Input::Recording(mic) if !is_virtual(&mic.name) => here(mic, &list.recording),
-        _ => None,
-    };
-    chosen.or_else(|| real_device(&list.recording))
-}
-
-/// The device as Windows knows it now, if it's connected.
-fn here(wanted: &DeviceRef, list: &[DeviceInfo]) -> Option<DeviceRef> {
-    let same =
-        list.iter().find(|d| d.id == wanted.id).or_else(|| list.iter().find(|d| d.name == wanted.name));
-    same.map(|d| DeviceRef { id: d.id.clone(), name: d.name.clone() })
-}
-
 /// The device that Windows should give to apps that don't choose one themselves.
 pub fn best_default(settings: &Settings, list: &DeviceList, playback: bool) -> Option<DeviceRef> {
     if playback {
-        settings.devices.outputs[HEADPHONES].as_ref().and_then(|wanted| here(wanted, &list.playback))
+        settings.outputs[HEADPHONES].as_ref().and_then(|wanted| here(wanted, &list.playback))
     } else {
-        own_mic(&settings.devices, list)
+        own_mic(settings, list)
     }
 }
 
@@ -197,16 +183,16 @@ fn usual(list: &[DeviceInfo]) -> Option<&DeviceInfo> {
 }
 
 /// Apps play straight to the headphones, so Windows should use the same ones.
-fn usual_speakers(devices: &Devices, list: &DeviceList) -> Option<Usual> {
+fn usual_speakers(outputs: &Outputs, list: &DeviceList) -> Option<Usual> {
     let now = usual(&list.playback)?;
-    let wanted = here(devices.outputs[HEADPHONES].as_ref()?, &list.playback);
+    let wanted = here(outputs[HEADPHONES].as_ref()?, &list.playback);
     let better = wanted.filter(|wanted| wanted.id != now.id).map(|wanted| wanted.name);
     Some(Usual { device: now.name.clone(), useless: better.is_some() && is_virtual(&now.name), better })
 }
 
-fn usual_mic(devices: &Devices, list: &DeviceList) -> Option<Usual> {
+fn usual_mic(settings: &Settings, list: &DeviceList) -> Option<Usual> {
     let now = usual(&list.recording)?;
-    let better = own_mic(devices, list).filter(|_| is_poor_default(&now.name, false)).map(|mic| mic.name);
+    let better = own_mic(settings, list).filter(|_| is_poor_default(&now.name, false)).map(|mic| mic.name);
     Some(Usual { device: now.name.clone(), useless: better.is_some(), better })
 }
 
@@ -214,7 +200,7 @@ fn usual_mic(devices: &Devices, list: &DeviceList) -> Option<Usual> {
 fn look_at(
     program: Program,
     ready: bool,
-    devices: &Devices,
+    outputs: &Outputs,
     list: &DeviceList,
     processes: &[Process],
 ) -> App {
@@ -226,7 +212,7 @@ fn look_at(
     }
     let own: Vec<&AppInfo> = list.apps.iter().filter(|a| Program::of(&a.exe) == Some(program)).collect();
     let carries = |output: usize, name: &str| {
-        devices.outputs[output].as_ref().is_some_and(|output| same_cable(&output.name, name))
+        outputs[output].as_ref().is_some_and(|output| same_cable(&output.name, name))
     };
     let mics = || {
         let named = |id: &String| list.recording.iter().find(|d| d.id == *id).map(|d| &d.name);
@@ -235,7 +221,7 @@ fn look_at(
     let fits = |name: &str| match program {
         Program::Voicemod => !is_virtual(name),
         Program::Obs => carries(STREAM, name),
-        Program::Discord | Program::Roblox => carries(VOICE, name),
+        Program::Discord | Program::Roblox | Program::TeamSpeak | Program::Steam => carries(VOICE, name),
         Program::Nvidia => carries(REPLAY, name),
     };
     // Windows doesn't tell whether OBS records what plays there or plays something itself.
@@ -270,7 +256,7 @@ fn echo(app: &App, settings: &Settings) -> Option<Echo> {
     let on = |channel: usize, output: usize| settings.volume(channel, output).is_some();
     let (channel, output) = match app.program {
         // They hear what they play themselves: the voices of friends.
-        Program::Discord | Program::Roblox => (home(app.program, &settings.devices)?, VOICE),
+        program if program.is_for_friends() => (home(program, settings)?, VOICE),
         // Replays have everything that plays in the headphones. That can be your own voice.
         Program::Nvidia if on(MIC, REPLAY) => (MIC, HEADPHONES),
         _ => return None,
@@ -279,18 +265,16 @@ fn echo(app: &App, settings: &Settings) -> Option<Echo> {
 }
 
 /// The channel that a program plays in.
-fn home(program: Program, devices: &Devices) -> Option<usize> {
-    let channels = || devices.inputs.iter().enumerate().skip(InputSlot::Game as usize);
-    let chosen = |input: &Input| matches!(input, Input::App { exe } if Program::of(exe) == Some(program));
-    let found = channels().find(|(_, input)| chosen(input));
-    found.or_else(|| channels().find(|(_, input)| **input == Input::Others)).map(|(slot, _)| slot - 1)
+fn home(program: Program, settings: &Settings) -> Option<usize> {
+    let find = |test: &dyn Fn(&Input) -> bool| settings.channels.iter().find(|c| test(&c.from));
+    let own = find(&|from| matches!(from, Input::App { exe, .. } if Program::of(exe) == Some(program)));
+    own.or_else(|| find(&|from| *from == Input::Others)).map(|channel| channel.id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Action, Cell, DeviceRef, OutputSlot, BROWSER, DISCORD, GAME, MUSIC};
-    use crate::setup::choose_apps;
+    use crate::model::{Action, Cell, OutputSlot, BROWSER, CHAT, GAME, MUSIC};
 
     const HEADSET: &str = "Headphones (Arctis 7 Game)";
     const HEADSET_MIC: &str = "Headset Microphone (Arctis 7 Chat)";
@@ -304,9 +288,10 @@ mod tests {
 
     fn settings() -> Settings {
         let mut settings = Settings::default();
+        settings.apply(Action::FinishSetup);
         let device = |name: &str| DeviceRef { id: format!("id of {name}"), name: name.into() };
-        choose_apps(&mut settings.devices);
-        settings.devices.inputs[InputSlot::Backup as usize] = Input::Recording(device(HEADSET_MIC));
+        settings.mics.main = Some(device("Microphone (Voicemod Virtual Audio Device (WDM))"));
+        settings.mics.backup = Some(device(HEADSET_MIC));
         let names = [HEADSET, STREAM_CABLE, VOICE_CABLE, REPLAY_CABLE];
         for (slot, name) in OutputSlot::ALL.into_iter().zip(names) {
             settings.apply(Action::SetOutput { slot, device: Some(device(name)) });
@@ -335,6 +320,7 @@ mod tests {
                 .iter()
                 .map(|(exe, mics, speakers)| AppInfo {
                     exe: exe.to_string(),
+                    name: String::new(),
                     listens_to: ids(mics),
                     plays_on: ids(speakers),
                 })
@@ -427,7 +413,7 @@ mod tests {
     fn friends_who_hear_themselves_are_found() {
         let mut settings = settings();
         let on = Cell { on: true, vol: 50 };
-        settings.apply(Action::SetCell { channel: DISCORD, output: VOICE, cell: on });
+        settings.apply(Action::SetCell { channel: CHAT, output: VOICE, cell: on });
         settings.apply(Action::SetCell { channel: GAME, output: VOICE, cell: on });
         settings.apply(Action::SetCell { channel: BROWSER, output: VOICE, cell: on });
         let apps: [(&str, &[&str], &[&str]); 2] = [
@@ -436,7 +422,26 @@ mod tests {
         ];
         let found = guide(&settings, &apps);
         let echo = |program, channel| Warning::Echo(Echo { program, channel, output: VOICE, now: true });
-        assert_eq!(found.warnings(), [echo(Program::Discord, DISCORD), echo(Program::Roblox, GAME)]);
+        assert_eq!(found.warnings(), [echo(Program::Discord, CHAT), echo(Program::Roblox, GAME)]);
+
+        settings.apply(Action::RemoveChannel { id: CHAT });
+        let without = guide(&settings, &apps);
+        assert_eq!(without.warnings()[0], echo(Program::Discord, GAME), "it's one of the other apps now");
+    }
+
+    #[test]
+    fn what_nobody_uses_gives_no_warning() {
+        let mut settings = settings();
+        let apps: [(&str, &[&str], &[&str]); 3] = [
+            ("Discord.exe", &[HEADSET_MIC], &[HEADSET]),
+            ("obs64.exe", &[HEADSET_MIC], &[]),
+            ("ts3client_win64.exe", &[HEADSET_MIC], &[HEADSET]),
+        ];
+        assert_eq!(guide(&settings, &apps).warnings().len(), 3);
+        settings.apply(Action::SetUse { slot: OutputSlot::Voice, on: false });
+        let guide = guide(&settings, &apps);
+        assert_eq!(guide.warnings().iter().map(Warning::key).collect::<Vec<_>>(), ["app obs"]);
+        assert_eq!(guide.names.voice, None);
     }
 
     #[test]

@@ -44,14 +44,14 @@ pub fn divide(
     let chosen: Vec<&str> = inputs
         .iter()
         .filter_map(|input| match input {
-            Input::App { exe } => Some(exe.as_str()),
+            Input::App { exe, .. } => Some(exe.as_str()),
             _ => None,
         })
         .collect();
 
     let slots = |kind: fn(&Input) -> bool| (0..INPUTS).filter(move |slot| kind(&inputs[*slot]));
     for slot in slots(|input| matches!(input, Input::App { .. })) {
-        let Input::App { exe } = &inputs[slot] else { continue };
+        let Input::App { exe, .. } = &inputs[slot] else { continue };
         let share = shares[slot].insert(Share::default());
         share.add(all, players, exe, &chosen, &mut taken);
     }
@@ -184,12 +184,19 @@ mod tests {
     }
 
     fn app(exe: &str) -> Input {
-        Input::App { exe: exe.into() }
+        Input::app(exe, "")
     }
 
-    /// Voicemod, backup, game, Discord, music and browser.
+    /// After the two mics, which aren't apps.
+    fn channels<const N: usize>(each: [Input; N]) -> [Input; INPUTS] {
+        let mut inputs: [Input; INPUTS] = Default::default();
+        inputs[2..].iter_mut().zip(each).for_each(|(input, channel)| *input = channel);
+        inputs
+    }
+
+    /// Game, Discord, music and browser.
     fn usual() -> [Input; INPUTS] {
-        [Input::None, Input::None, Input::Others, app("Discord.exe"), app("Spotify.exe"), Input::Browsers]
+        channels([Input::Others, app("Discord.exe"), app("Spotify.exe"), Input::Browsers])
     }
 
     fn roots(shares: &[Option<Share>; INPUTS], slot: usize) -> Vec<u32> {
@@ -295,7 +302,7 @@ mod tests {
     fn an_app_chosen_for_two_channels_only_counts_for_the_first() {
         let all = processes(&[(10, 1, "chrome.exe")]);
         let chrome = || app("chrome.exe");
-        let inputs = [Input::None, Input::None, chrome(), chrome(), Input::Others, Input::Browsers];
+        let inputs = channels([chrome(), chrome(), Input::Others, Input::Browsers]);
         let shares = divide(&all, &[10], &inputs, OWN);
         assert_eq!(roots(&shares, 2), [10]);
         assert!((3..6).all(|slot| roots(&shares, slot).is_empty()));

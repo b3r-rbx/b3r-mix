@@ -74,8 +74,8 @@ pub fn driver_file() -> Option<PathBuf> {
     Some(PathBuf::from(folder).join(DRIVER_FILE)).filter(|file| file.exists())
 }
 
-/// Also brings cables from an older version up to date.
-pub fn create() -> std::result::Result<(), CableError> {
+/// Also brings the others up to date, if they are from an older version.
+pub fn create(wanted: &[Cable]) -> std::result::Result<(), CableError> {
     let _ = wasapi::initialize_mta();
     let driver = driver_file().ok_or(CableError::NoSteam)?;
     unsafe {
@@ -83,7 +83,7 @@ pub fn create() -> std::result::Result<(), CableError> {
         defaults.0.retain(|default| default.is_wanted());
         let steam_has_it = exists(FOR_STEAM);
         let ends = |cable| endpoints(cable).ok().flatten();
-        let missing: Vec<Cable> = Cable::ALL.into_iter().filter(|cable| ends(*cable).is_none()).collect();
+        let missing: Vec<Cable> = wanted.iter().copied().filter(|cable| ends(*cable).is_none()).collect();
         for cable in &missing {
             if !exists(device_name(*cable)) {
                 add_device(*cable)?;
@@ -105,7 +105,8 @@ pub fn create() -> std::result::Result<(), CableError> {
         let prepare_all = || {
             let each = Cable::ALL.map(|cable| match ends(cable) {
                 Some(ends) => prepare(&ends, cable).map_err(CableError::from),
-                None => Err(CableError::NotShown),
+                None if wanted.contains(&cable) => Err(CableError::NotShown),
+                None => Ok(()),
             });
             each.into_iter().collect::<std::result::Result<(), _>>()
         };

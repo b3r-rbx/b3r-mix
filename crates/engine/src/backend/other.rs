@@ -24,6 +24,10 @@ pub fn list_devices() -> Result<DeviceList, String> {
     Ok(DeviceList::default())
 }
 
+pub fn installed() -> Vec<String> {
+    Vec::new()
+}
+
 pub fn is_running(_exe_prefix: &str) -> bool {
     false
 }
@@ -92,7 +96,7 @@ pub mod cables {
         None
     }
 
-    pub fn create() -> Result<(), CableError> {
+    pub fn create(_: &[Cable]) -> Result<(), CableError> {
         Err(CableError::NoSteam)
     }
 

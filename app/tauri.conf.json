@@ -11,12 +11,12 @@
       {
         "title": "b3r Mix",
         "width": 1360,
-        "height": 990,
+        "height": 900,
         "minWidth": 420,
         "minHeight": 480,
         "center": true,
         "preventOverflow": true,
-        "backgroundColor": "#10262b"
+        "backgroundColor": "#1b1d20"
       }
     ],
     "security": {
@@ -28,6 +28,7 @@
     "targets": ["nsis"],
     "publisher": "b3r",
     "icon": ["icons/icon.png", "icons/icon.ico"],
+    "resources": ["licences.txt"],
     "windows": {
       "nsis": { "installMode": "currentUser", "installerHooks": "./installer.nsh" },
       "webviewInstallMode": { "type": "downloadBootstrapper" }

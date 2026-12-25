@@ -1,10 +1,11 @@
-//! Finds newer versions of b3r Mix in its private GitHub repository and installs them.
+//! Finds newer versions of b3r Mix and installs them.
 //!
-//! Every build of the main branch that passed all tests leaves its installer there. To
-//! read it, b3r Mix needs a key that the person makes on GitHub once.
+//! Finished versions are in a public place on GitHub, which needs no account. Each one is
+//! signed together with its version, and b3r Mix only ever starts what has the right
+//! signature. So nobody else can put something there, or an old version with a new number.
 
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,9 +14,13 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
-const API: &str = "https://api.github.com";
-const REPOSITORY: &str = "b3r-rbx/b3r-mix";
-const BRANCH: &str = "main";
+const PLACE: &str = "https://github.com/b3r-rbx/b3r-mix-releases/releases";
+/// The part of the page around it that says how to get help.
+pub const HELP: &str = "https://github.com/b3r-rbx/b3r-mix-releases#something-isnt-right";
+/// What it's called there. That stays the same, so that a link can go to the newest one.
+const INSTALLER: &str = "b3r-mix-setup.exe";
+/// The other half signs new versions. Only the maker of b3r Mix has it.
+const KEY: &str = include_str!("../update.pub");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Many times the size of the installer.
 const LARGEST: u64 = 200_000_000;
@@ -24,32 +29,40 @@ const LARGEST: u64 = 200_000_000;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum News {
-    /// There's no key to look with.
-    #[default]
-    NoKey,
     /// It didn't look yet.
+    #[default]
     Waiting,
     Newest,
     /// A newer version only has to be installed.
     Ready {
         version: String,
     },
-    /// GitHub turned the key down.
-    BadKey {
-        reason: String,
-    },
     Failed {
         reason: String,
     },
 }
 
+/// What the newest version is, as the public place says it.
+#[derive(Clone, Deserialize)]
+struct Latest {
+    version: String,
+    signature: String,
+}
+
+/// A download that is ready to be installed.
+struct Ready {
+    file: PathBuf,
+    version: Version,
+    signature: String,
+}
+
 pub struct Updater {
     agent: Agent,
-    api: String,
+    place: String,
+    key: String,
     current: Version,
     folder: PathBuf,
-    /// The installer of a newer version.
-    ready: Mutex<Option<PathBuf>>,
+    ready: Mutex<Option<Ready>>,
 }
 
 impl Updater {
@@ -67,7 +80,8 @@ impl Updater {
             .build();
         Self {
             agent: config.into(),
-            api: API.into(),
+            place: PLACE.into(),
+            key: KEY.into(),
             current: Version::parse(VERSION).unwrap_or_default(),
             folder,
             ready: Mutex::new(None),
@@ -75,64 +89,68 @@ impl Updater {
     }
 
     /// Looks for a newer version and downloads it.
-    pub fn look(&self, key: &str) -> News {
+    pub fn look(&self) -> News {
         let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
         *ready = None;
-        let found = self.artifacts(key).map(|all| newest(all).filter(|(version, _)| *version > self.current));
-        let result = match found {
-            Ok(Some((version, artifact))) => self.download(key, version, &artifact).map(|file| {
-                *ready = Some(file);
-                News::Ready { version: version.to_string() }
-            }),
+        match self.find() {
+            Ok(Some(found)) => {
+                let version = found.version.to_string();
+                *ready = Some(found);
+                News::Ready { version }
+            }
             Ok(None) => {
                 // Left over from an update that is done.
                 let _ = fs::remove_dir_all(&self.folder);
-                Ok(News::Newest)
+                News::Newest
             }
-            Err(problem) => Err(problem),
-        };
-        result.unwrap_or_else(|problem| problem)
+            Err(reason) => News::Failed { reason },
+        }
     }
 
     /// Starts the installer, which waits for b3r Mix to close and opens it again after.
     pub fn install(&self) -> Result<(), String> {
         let ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
-        let file = ready.as_ref().ok_or("There is nothing to install.")?;
+        let Ready { file, version, signature } = ready.as_ref().ok_or("There is nothing to install.")?;
+        // It was on the disk for a while.
+        let content = fs::read(file).map_err(|e| format!("The update can’t be read: {e}"))?;
+        self.check(&content, *version, signature)?;
         // Only its progress shows, and the cables stay as they are.
         let started = Command::new(file).args(["/P", "/R", "/UPDATE"]).spawn();
         started.map(drop).map_err(|e| format!("The update didn’t start: {e}"))
     }
 
-    fn artifacts(&self, key: &str) -> Result<Vec<Artifact>, News> {
-        #[derive(Deserialize)]
-        struct Answer {
-            artifacts: Vec<Artifact>,
+    fn find(&self) -> Result<Option<Ready>, String> {
+        let latest = self.get(&format!("{}/latest/download/latest.json", self.place))?;
+        let Latest { version, signature } = latest.into_body().read_json().map_err(problem)?;
+        let version = Version::parse(&version).ok_or_else(|| problem(ureq::Error::BadUri(version)))?;
+        if version <= self.current {
+            return Ok(None);
         }
-        let address = format!("{}/repos/{REPOSITORY}/actions/artifacts?per_page=100", self.api);
-        self.get(&address, key)?.read_json::<Answer>().map(|answer| answer.artifacts).map_err(problem)
+        let file = self.folder.join(format!("b3r-mix-{version}-setup.exe"));
+        if !fs::read(&file).is_ok_and(|content| self.check(&content, version, &signature).is_ok()) {
+            let mut answer = self.get(&format!("{}/download/v{version}/{INSTALLER}", self.place))?;
+            let content = answer.body_mut().with_config().limit(LARGEST).read_to_vec().map_err(problem)?;
+            self.check(&content, version, &signature)?;
+            save(&file, &content).map_err(|e| format!("The new version couldn’t be saved: {e}"))?;
+        }
+        Ok(Some(Ready { file, version, signature }))
     }
 
-    fn get(&self, address: &str, key: &str) -> Result<ureq::Body, News> {
-        let request = self.agent.get(address).header("Authorization", format!("Bearer {key}"));
-        // It leads on to another address, which doesn't get the key.
-        request.call().map(|answer| answer.into_body()).map_err(problem)
+    fn get(&self, address: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+        self.agent.get(address).call().map_err(problem)
     }
 
-    fn download(&self, key: &str, version: Version, artifact: &Artifact) -> Result<PathBuf, News> {
-        let failed = |reason: String| News::Failed { reason };
-        let file = self.folder.join(installer(version));
-        let right = |content: &[u8]| artifact.digest.as_deref() == Some(&digest(content));
-        if fs::read(&file).is_ok_and(|content| right(&content)) {
-            return Ok(file);
-        }
-        let address = format!("{}/repos/{REPOSITORY}/actions/artifacts/{}/zip", self.api, artifact.id);
-        let mut body = self.get(&address, key)?;
-        let content = body.with_config().limit(LARGEST).read_to_vec().map_err(problem)?;
-        if !right(&content) {
-            return Err(failed("The new version arrived damaged. b3r Mix will try again later.".into()));
-        }
-        save(&file, &content).map_err(|e| failed(format!("The new version couldn’t be saved: {e}")))?;
-        Ok(file)
+    /// Whether this is what the maker of b3r Mix signed as this version.
+    fn check(&self, content: &[u8], version: Version, signature: &str) -> Result<(), String> {
+        let is_right = || {
+            let key = PublicKey::decode(&self.key).ok()?;
+            let signature = Signature::decode(signature).ok()?;
+            key.verify(content, &signature, false).ok()?;
+            // The signature covers this, too.
+            let wanted = format!("version:{version}");
+            signature.trusted_comment().split('\t').any(|part| part == wanted).then_some(())
+        };
+        is_right().ok_or_else(|| "The new version is damaged or isn’t from b3r, so it stays out.".into())
     }
 }
 
@@ -147,68 +165,19 @@ fn save(file: &Path, content: &[u8]) -> std::io::Result<()> {
     fs::rename(part, file)
 }
 
-fn digest(content: &[u8]) -> String {
-    let hex: String = Sha256::digest(content).iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("sha256:{hex}")
-}
-
-fn problem(error: ureq::Error) -> News {
+fn problem(error: ureq::Error) -> String {
     match error {
-        ureq::Error::StatusCode(401) | ureq::Error::Http(_) => News::BadKey {
-            reason: "GitHub doesn’t know this key. Copy it again, or make a new one.".into(),
-        },
-        ureq::Error::StatusCode(403 | 404) => News::BadKey {
-            reason: "This key can’t open b3r-mix. Make a new one, and choose b3r-mix in step 2.".into(),
-        },
+        ureq::Error::StatusCode(404) => {
+            "The downloads of b3r Mix can’t be found right now. Try again later.".into()
+        }
         ureq::Error::StatusCode(code) => {
-            News::Failed { reason: format!("GitHub has a problem right now ({code}). Try again later.") }
+            format!("GitHub has a problem right now ({code}). Try again later.")
         }
-        ureq::Error::Json(_) => {
-            News::Failed { reason: "GitHub answered something unexpected. Try again later.".into() }
+        ureq::Error::Json(_) | ureq::Error::BadUri(_) => {
+            "GitHub answered something unexpected. Try again later.".into()
         }
-        _ => News::Failed { reason: "GitHub can’t be reached. Check your internet connection.".into() },
+        _ => "GitHub can’t be reached. Check your internet connection.".into(),
     }
-}
-
-/// A file that a build left on GitHub.
-#[derive(Deserialize)]
-struct Artifact {
-    id: u64,
-    name: String,
-    expired: bool,
-    created_at: String,
-    digest: Option<String>,
-    workflow_run: Option<Run>,
-}
-
-#[derive(Deserialize)]
-struct Run {
-    repository_id: u64,
-    head_repository_id: u64,
-    head_branch: Option<String>,
-}
-
-/// The installer with the highest version. Of several with the same one, it's the latest.
-fn newest(artifacts: Vec<Artifact>) -> Option<(Version, Artifact)> {
-    let ours = |artifact: &Artifact| {
-        let Some(run) = &artifact.workflow_run else { return false };
-        // Somebody else's copy of the repository can have a branch with the same name.
-        run.head_branch.as_deref() == Some(BRANCH) && run.repository_id == run.head_repository_id
-    };
-    artifacts
-        .into_iter()
-        .filter(|artifact| !artifact.expired && ours(artifact))
-        .filter_map(|artifact| Some((version_in(&artifact.name)?, artifact)))
-        .max_by(|(a, first), (b, second)| (a, &first.created_at).cmp(&(b, &second.created_at)))
-}
-
-/// The name that Tauri gives to the installer.
-fn installer(version: Version) -> String {
-    format!("b3r Mix_{version}_x64-setup.exe")
-}
-
-fn version_in(name: &str) -> Option<Version> {
-    Version::parse(name.strip_prefix("b3r Mix_")?.strip_suffix("_x64-setup.exe")?)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -228,90 +197,17 @@ impl std::fmt::Display for Version {
     }
 }
 
-/// What the person pasted, if it can be a key at all.
-pub fn clean_key(pasted: &str) -> Option<&str> {
-    let key = pasted.trim();
-    (!key.is_empty() && key.bytes().all(|byte| byte.is_ascii_graphic())).then_some(key)
-}
-
-/// Keeps the key in the Credential Manager of Windows, which encrypts it for this person.
+/// Takes away the key that versions before 1.0 needed to find updates.
 #[cfg(windows)]
-pub mod key {
-    use std::io;
-    use std::ptr::null_mut;
-    use windows_sys::core::{w, PCWSTR};
-    use windows_sys::Win32::Security::Credentials::{
-        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
-        CRED_TYPE_GENERIC,
-    };
-
-    const NAME: PCWSTR = w!("b3r Mix updates");
-
-    pub fn read() -> Option<String> {
-        let mut found: *mut CREDENTIALW = null_mut();
-        // SAFETY: `found` is only used after Windows filled it in, and until it's freed.
-        let key = unsafe {
-            if CredReadW(NAME, CRED_TYPE_GENERIC, 0, &mut found) == 0 {
-                return None;
-            }
-            let CREDENTIALW { CredentialBlob: start, CredentialBlobSize: size, .. } = *found;
-            let key = (size > 0).then(|| std::slice::from_raw_parts(start, size as usize).to_vec());
-            CredFree(found.cast());
-            key
-        };
-        String::from_utf8(key?).ok()
-    }
-
-    pub fn write(key: &str) -> io::Result<()> {
-        let credential = CREDENTIALW {
-            Type: CRED_TYPE_GENERIC,
-            TargetName: NAME.cast_mut(),
-            CredentialBlob: key.as_ptr().cast_mut(),
-            CredentialBlobSize: key.len() as u32,
-            Persist: CRED_PERSIST_LOCAL_MACHINE,
-            ..Default::default()
-        };
-        // SAFETY: Windows only reads what this points to.
-        match unsafe { CredWriteW(&credential, 0) } {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        }
-    }
-
-    pub fn delete() {
-        // SAFETY: the name is a constant. It's fine if there is no key.
-        unsafe { CredDeleteW(NAME, CRED_TYPE_GENERIC, 0) };
-    }
-}
-
-#[cfg(not(windows))]
-pub mod key {
-    pub fn read() -> Option<String> {
-        None
-    }
-
-    pub fn write(_: &str) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn delete() {}
-}
-
-/// Opens GitHub's page for a new key, filled in as far as GitHub allows.
-#[cfg(windows)]
-pub fn open_key_page() {
-    use std::ptr::{null, null_mut};
+pub fn forget_old_key() {
     use windows_sys::core::w;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let page = w!("https://github.com/settings/personal-access-tokens/new?name=b3r%20Mix%20updates&description=Lets%20b3r%20Mix%20find%20its%20new%20versions&target_name=b3r-rbx&expires_in=none&actions=read");
-    // SAFETY: all texts are constants.
-    unsafe { ShellExecuteW(null_mut(), w!("open"), page, null(), null(), SW_SHOWNORMAL) };
+    use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+    // SAFETY: the name is a constant. It's fine if there is no key.
+    unsafe { CredDeleteW(w!("b3r Mix updates"), CRED_TYPE_GENERIC, 0) };
 }
 
 #[cfg(not(windows))]
-pub fn open_key_page() {}
+pub fn forget_old_key() {}
 
 #[cfg(test)]
 mod tests {
@@ -319,20 +215,17 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
-    fn artifact(id: u64, name: &str, created_at: &str) -> Artifact {
-        Artifact {
-            id,
-            name: name.into(),
-            expired: false,
-            created_at: created_at.into(),
-            digest: None,
-            workflow_run: Some(Run {
-                repository_id: 1,
-                head_repository_id: 1,
-                head_branch: Some("main".into()),
-            }),
-        }
-    }
+    /// Made for these tests alone, with `tauri signer`. The text "the installer" is signed
+    /// as version 1.0.1.
+    const TEST_KEY: &str = "untrusted comment: minisign public key: 07F43A3840EDED05\n\
+        RWQF7e1AODr0B+HuBdLNbipY+AUcV40sM7V0Ay8vhZbBOn1kL0znbQre";
+    const TEST_SIGNATURE: &str = "untrusted comment: signature from tauri secret key\n\
+        RUQF7e1AODr0B8bvfVk7J3GGaJ47OukQFZSu/XL5R+3RdXJfKqKnxaeMvZBR6qBGwoZJVL+4ZNXEKGwSN3Tb6Gfy9fKRzVTE4gc=\n\
+        trusted comment: timestamp:1798144064\tfile:b3r-mix-1.0.1-setup.exe\tversion:1.0.1\n\
+        4AkyePC34OXf0yTKj7Q24Y26b+3q4IA1BkvHaICk2tzRmAG3PX+D1STbgohABr7PDxbA4IxPWQrBAm6Mi4OECg==";
+
+    const OTHER_KEY: &str = "untrusted comment: from the documentation of Minisign\n\
+        RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
 
     #[test]
     fn versions_count_up() {
@@ -347,62 +240,28 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_newest_installer_of_the_main_branch() {
-        let mut expired = artifact(1, "b3r Mix_9.0.0_x64-setup.exe", "2026-01-01T00:00:00Z");
-        expired.expired = true;
-        let mut try_out = artifact(2, "b3r Mix_8.0.0_x64-setup.exe", "2026-01-01T00:00:00Z");
-        try_out.workflow_run.as_mut().unwrap().head_branch = Some("try".into());
-        let mut foreign = artifact(3, "b3r Mix_7.0.0_x64-setup.exe", "2026-01-01T00:00:00Z");
-        foreign.workflow_run.as_mut().unwrap().head_repository_id = 2;
-        let all = vec![
-            expired,
-            try_out,
-            foreign,
-            artifact(4, "screenshots", "2026-03-01T00:00:00Z"),
-            artifact(5, "b3r Mix_0.9.0_x64-setup.exe", "2026-04-01T00:00:00Z"),
-            artifact(6, "b3r Mix_0.10.0_x64-setup.exe", "2026-02-02T00:00:00Z"),
-            artifact(7, "b3r Mix_0.10.0_x64-setup.exe", "2026-02-01T00:00:00Z"),
-        ];
-        let (version, found) = newest(all).unwrap();
-        assert_eq!((version, found.id), (Version(0, 10, 0), 6));
-        assert!(newest(Vec::new()).is_none());
+    fn the_real_key_can_be_read() {
+        assert!(PublicKey::decode(KEY).is_ok());
     }
 
-    #[test]
-    fn only_something_like_a_key_is_sent() {
-        assert_eq!(clean_key("  github_pat_11AB_c \r\n"), Some("github_pat_11AB_c"));
-        assert_eq!(clean_key(" "), None);
-        assert_eq!(clean_key("two words"), None);
-        assert_eq!(clean_key("schlüssel"), None);
-    }
-
-    /// Answers like GitHub does, to anyone with the right key.
-    fn pretend_github(version: &str, content: &'static [u8], digest: String) -> String {
+    /// Answers like the public place does.
+    fn pretend_github(version: &str, content: &'static [u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let list = format!(
-            r#"{{"total_count":1,"artifacts":[{{"id":42,"name":"b3r Mix_{version}_x64-setup.exe","expired":false,
-            "created_at":"2026-12-24T12:00:00Z","digest":"{digest}","workflow_run":{{"id":5,"repository_id":1,
-            "head_repository_id":1,"head_branch":"main","head_sha":"abc"}}}}]}}"#
+        let address = format!("http://{}/releases", listener.local_addr().unwrap());
+        let latest = serde_json::json!({ "version": version, "signature": TEST_SIGNATURE }).to_string();
+        let (installer, moved) = (
+            format!("/releases/download/v{version}/{INSTALLER}"),
+            format!("Location: /releases/download/v{version}/latest.json\r\n"),
         );
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let lines = BufReader::new(stream.try_clone().unwrap()).lines().map(Result::unwrap);
                 let request: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
-                let has_key =
-                    request.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer right"));
-                let path = request[0].split(' ').nth(1).unwrap();
-                let (status, extra, body) = match path {
-                    "/file" if !has_key => ("200 OK", "", content),
-                    "/file" => ("400 The key must not end up here", "", &b""[..]),
-                    _ if !has_key => ("401 Unauthorized", "", &b""[..]),
-                    "/repos/b3r-rbx/b3r-mix/actions/artifacts?per_page=100" => {
-                        ("200 OK", "", list.as_bytes())
-                    }
-                    "/repos/b3r-rbx/b3r-mix/actions/artifacts/42/zip" => {
-                        ("302 Found", "Location: /file\r\n", &b""[..])
-                    }
+                let (status, extra, body) = match request[0].split(' ').nth(1).unwrap() {
+                    "/releases/latest/download/latest.json" => ("302 Found", moved.as_str(), &b""[..]),
+                    path if path == installer => ("200 OK", "", content),
+                    path if path.ends_with("/latest.json") => ("200 OK", "", latest.as_bytes()),
                     _ => ("404 Not Found", "", &b""[..]),
                 };
                 let head = format!(
@@ -415,48 +274,60 @@ mod tests {
         address
     }
 
-    fn updater(name: &str, api: String) -> Updater {
+    fn updater(name: &str, place: String) -> Updater {
         let folder = std::env::temp_dir().join(format!("b3r-mix-{name}-{}", std::process::id()));
-        Updater { api, current: Version(0, 3, 0), ..Updater::new(folder) }
+        Updater { place, key: TEST_KEY.into(), current: Version(1, 0, 0), ..Updater::new(folder) }
     }
 
     #[test]
     fn downloads_a_newer_version() {
-        let api = pretend_github("0.3.1", b"the installer", digest(b"the installer"));
-        let updater = updater("newer", api);
+        let updater = updater("newer", pretend_github("1.0.1", b"the installer"));
         assert!(updater.install().is_err());
-        assert_eq!(updater.look("right"), News::Ready { version: "0.3.1".into() });
-        let file = updater.folder.join("b3r Mix_0.3.1_x64-setup.exe");
+        assert_eq!(updater.look(), News::Ready { version: "1.0.1".into() });
+        let file = updater.folder.join("b3r-mix-1.0.1-setup.exe");
         assert_eq!(fs::read(&file).unwrap(), b"the installer");
-        assert_eq!(updater.ready.lock().unwrap().as_ref(), Some(&file));
+        assert_eq!(updater.look(), News::Ready { version: "1.0.1".into() });
 
-        // A later look doesn't need the download again.
-        assert_eq!(updater.look("right"), News::Ready { version: "0.3.1".into() });
-        assert!(matches!(updater.look("wrong"), News::BadKey { .. }));
+        // Somebody changes it before it's installed.
+        fs::write(&file, "something else").unwrap();
+        assert!(updater.install().unwrap_err().contains("isn’t from b3r"));
+        assert_eq!(updater.look(), News::Ready { version: "1.0.1".into() });
+        assert_eq!(fs::read(&file).unwrap(), b"the installer", "it's right again");
         fs::remove_dir_all(&updater.folder).unwrap();
     }
 
     #[test]
     fn stays_calm_without_a_newer_version() {
-        let updater = updater("same", pretend_github("0.3.0", b"", String::new()));
+        let updater = Updater {
+            current: Version(1, 0, 1),
+            ..updater("same", pretend_github("1.0.1", b"the installer"))
+        };
         fs::create_dir_all(&updater.folder).unwrap();
-        assert_eq!(updater.look("right"), News::Newest);
+        assert_eq!(updater.look(), News::Newest);
         assert!(!updater.folder.exists(), "old downloads are gone");
     }
 
     #[test]
-    fn a_damaged_download_is_never_installed() {
-        let updater = updater("damaged", pretend_github("0.3.1", b"the inst", digest(b"the installer")));
-        assert!(matches!(updater.look("right"), News::Failed { .. }));
-        assert!(!updater.folder.exists());
-        assert!(updater.install().is_err());
+    fn only_what_was_signed_as_this_version_is_kept() {
+        for (name, version, content) in
+            [("damaged", "1.0.1", &b"the inst"[..]), ("renamed", "1.0.2", b"the installer")]
+        {
+            let updater = updater(name, pretend_github(version, content));
+            let News::Failed { reason } = updater.look() else { panic!("{name} can't work") };
+            assert!(reason.contains("isn’t from b3r"), "{reason}");
+            assert!(!updater.folder.exists());
+            assert!(updater.install().is_err());
+        }
+        let updater =
+            Updater { key: OTHER_KEY.into(), ..updater("other", pretend_github("1.0.1", b"the installer")) };
+        assert!(matches!(updater.look(), News::Failed { .. }), "somebody else signed it");
     }
 
     #[test]
     fn without_internet_it_says_so() {
         let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let updater = updater("offline", format!("http://{gone}"));
-        let News::Failed { reason } = updater.look("right") else { panic!("it can't work") };
+        let updater = updater("offline", format!("http://{gone}/releases"));
+        let News::Failed { reason } = updater.look() else { panic!("it can't work") };
         assert!(reason.contains("internet"), "{reason}");
     }
 }

@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
 
 concurrency:
@@ -12,8 +11,6 @@ concurrency:
 
 permissions:
   contents: read
-  # Looking for updates is tested with GitHub itself.
-  actions: read
 
 jobs:
   windows:
@@ -21,6 +18,17 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install tools
+        run: npm ci
+
+      # Each b3r Mix only takes updates that are signed with this key. Without it, nobody
+      # may get this version.
+      - name: Try the key that signs updates
+        if: github.ref == 'refs/heads/main'
+        run: node tools/sign.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.SIGNING_KEY }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -41,9 +49,6 @@ jobs:
           Start-Process $env:RUNNER_TEMP/SteamSetup.exe '/S' -Wait
           Start-Process "${env:ProgramFiles(x86)}/Steam/steam.exe" '-silent'
 
-      - name: Install tools
-        run: npm ci
-
       - name: Test the mixing
         run: cargo test --workspace --release
 
@@ -51,6 +56,12 @@ jobs:
         run: |
           npm run test:ui 2>&1 | Tee-Object tests.log
           exit $LASTEXITCODE
+
+      - name: Test making a release
+        run: npm run test:release
+
+      - name: List the licences of its parts
+        run: node tools/licences.mjs
 
       - name: Build the installer
         run: npx tauri build
@@ -67,13 +78,25 @@ jobs:
           exit $LASTEXITCODE
         env:
           SCREENSHOTS: screenshots
-          UPDATE_KEY: ${{ github.token }}
 
-      # Here b3r Mix finds its updates, so nothing gets here that failed a test.
+      # Versions before 1.0 look here for updates, so nothing gets here that failed a test.
       - uses: actions/upload-artifact@v7
         with:
           path: target/release/bundle/nsis/*.exe
           archive: false
+          if-no-files-found: error
+
+      - name: Sign it for a release
+        if: github.ref == 'refs/heads/main'
+        run: node tools/sign.mjs (Get-Item target/release/bundle/nsis/*.exe).FullName signed
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.SIGNING_KEY }}
+
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: release
+          path: signed
           if-no-files-found: error
 
       # Puts the measurements, or what went wrong, on the page of this run.
@@ -93,27 +116,3 @@ jobs:
           name: screenshots
           path: screenshots
           if-no-files-found: ignore
-
-  # A tag such as v0.1.0 also puts the installer on the Releases page. The tag
-  # can come from a release made on GitHub's website, which then already exists.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: "*-setup.exe"
-          merge-multiple: true
-
-      - name: Publish the installer
-        run: |
-          gh release view "$GITHUB_REF_NAME" ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "b3r Mix ${GITHUB_REF_NAME#v}" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" ./*.exe --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}

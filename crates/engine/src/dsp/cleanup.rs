@@ -229,11 +229,10 @@ impl CompressorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Settings;
     use crate::{peak, BLOCK};
 
     fn off() -> Cleanup {
-        Settings::default().live.clean.voicemod
+        Cleanup::default()
     }
 
     fn run(chain: &mut CleanupChain, input: &[Frame], settings: &Cleanup) -> Vec<Frame> {

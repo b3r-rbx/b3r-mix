@@ -9,13 +9,16 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 b3rmix-engine = { path = "../crates/engine" }
+minisign-verify = "0.3"
 serde = { version = "1", features = ["derive"] }
-sha2 = "0.11"
 tauri = { version = "2", features = [] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 # Uses the encryption that comes with Windows.
 ureq = { version = "3.6", default-features = false, features = ["json", "native-tls-no-default"] }
+
+[dev-dependencies]
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

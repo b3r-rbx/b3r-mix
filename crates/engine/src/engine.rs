@@ -8,7 +8,7 @@
 use crate::backend::{self, Run};
 use crate::listeners::{self, Statuses};
 use crate::mixer::{Mixer, SILENCE};
-use crate::model::{DeviceRef, Devices, Input, OutputSlot, Settings, CHANNELS, INPUTS, OUTPUTS};
+use crate::model::{DeviceRef, Input, OutputSlot, Settings, CHANNELS, INPUTS, OUTPUTS};
 use crate::puller::Puller;
 use crate::ring::Ring;
 use crate::trial::{self, Trial};
@@ -59,13 +59,15 @@ pub struct DeviceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     pub exe: String,
+    /// What its maker calls it, or nothing.
+    pub name: String,
     /// Also has the ones it records the sound of.
     pub plays_on: Vec<String>,
     /// The mics it uses right now.
     pub listens_to: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DeviceList {
     pub recording: Vec<DeviceInfo>,
     pub playback: Vec<DeviceInfo>,
@@ -84,6 +86,11 @@ pub struct Meters {
 
 pub fn list_devices() -> Result<DeviceList, String> {
     backend::list_devices()
+}
+
+/// The names of programs on this PC, as they are in the Start menu.
+pub fn installed() -> Vec<String> {
+    backend::installed()
 }
 
 /// Whether any program whose file name starts with `exe_prefix` is open.
@@ -145,7 +152,7 @@ impl Shared {
         self.stop.load(Ordering::Relaxed)
     }
 
-    /// How far the music is lowered right now.
+    /// How far the chosen channels are lowered right now.
     pub fn duck_gain(&self) -> f32 {
         f32::from_bits(self.duck_gain.load(Ordering::Relaxed))
     }
@@ -155,7 +162,9 @@ pub struct Engine {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
     apps: Arc<Statuses>,
-    devices: Devices,
+    /// What each input and output is set to by now.
+    from: [Input; INPUTS],
+    to: [Option<DeviceRef>; OUTPUTS],
     inputs: [Option<Worker>; INPUTS],
     outputs: [Option<Worker>; OUTPUTS],
     trial: Option<Trial>,
@@ -190,7 +199,8 @@ impl Engine {
             shared,
             threads: vec![mixer, listeners],
             apps,
-            devices: Devices::default(),
+            from: Default::default(),
+            to: Default::default(),
             inputs: Default::default(),
             outputs: Default::default(),
             trial: None,
@@ -203,8 +213,9 @@ impl Engine {
     pub fn update(&mut self, settings: &Settings) {
         *lock(&self.shared.settings) = Arc::new(settings.clone());
 
-        for (slot, wanted) in settings.devices.inputs.iter().enumerate() {
-            if *wanted == self.devices.inputs[slot] {
+        let from = settings.inputs();
+        for (slot, wanted) in from.iter().enumerate() {
+            if *wanted == self.from[slot] {
                 continue;
             }
             let before = self.inputs[slot].take().map(Worker::stop);
@@ -219,8 +230,9 @@ impl Engine {
                 backend::capture(&input, &ring, run)
             }));
         }
-        for (slot, wanted) in settings.devices.outputs.iter().enumerate() {
-            if *wanted == self.devices.outputs[slot] {
+        let to = settings.outputs();
+        for (slot, wanted) in to.iter().enumerate() {
+            if *wanted == self.to[slot] {
                 continue;
             }
             let before = self.outputs[slot].take().map(Worker::stop);
@@ -231,7 +243,7 @@ impl Engine {
                 backend::render(&device, &mut Puller::new(ring.clone()), run)
             }));
         }
-        self.devices = settings.devices.clone();
+        (self.from, self.to) = (from, to);
     }
 
     pub fn status(&self) -> Status {
@@ -241,11 +253,12 @@ impl Engine {
         };
         let apps = lock(&self.apps).clone();
         Status {
-            inputs: std::array::from_fn(|i| match &self.devices.inputs[i] {
-                Input::App { .. } | Input::Browsers | Input::Others => {
+            inputs: std::array::from_fn(|i| {
+                if self.from[i].plays_itself() {
                     apps[i].clone().unwrap_or(StreamStatus::Starting)
+                } else {
+                    of(&self.inputs[i])
                 }
-                _ => of(&self.inputs[i]),
             }),
             outputs: std::array::from_fn(|i| of(&self.outputs[i])),
         }

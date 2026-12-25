@@ -2,26 +2,38 @@
 
 use serde::Serialize;
 
-/// The ones that take in sound, and that the setup guide helps with.
+/// The ones that take in sound, and that the guide helps with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Program {
     Voicemod,
     Discord,
     Roblox,
+    TeamSpeak,
+    Steam,
     Obs,
     Nvidia,
 }
 
 impl Program {
-    pub const ALL: [Program; 5] =
-        [Program::Voicemod, Program::Discord, Program::Roblox, Program::Obs, Program::Nvidia];
+    pub const ALL: [Program; 7] = [
+        Program::Voicemod,
+        Program::Discord,
+        Program::Roblox,
+        Program::TeamSpeak,
+        Program::Steam,
+        Program::Obs,
+        Program::Nvidia,
+    ];
 
     pub fn of(exe: &str) -> Option<Self> {
         let exe = exe.to_lowercase();
         Some(match exe.as_str() {
             "discord.exe" | "discordptb.exe" | "discordcanary.exe" => Program::Discord,
             "robloxplayerbeta.exe" => Program::Roblox,
+            "ts3client_win64.exe" | "ts3client_win32.exe" | "teamspeak.exe" => Program::TeamSpeak,
+            // Everything in its windows, voice chat included, runs in the second one.
+            "steam.exe" | "steamwebhelper.exe" => Program::Steam,
             "obs64.exe" | "obs32.exe" | "streamlabs obs.exe" | "streamlabs desktop.exe" => Program::Obs,
             _ if exe.starts_with("voicemod") => Program::Voicemod,
             // Cleans up a mic and doesn't record.
@@ -38,6 +50,11 @@ impl Program {
     /// that round in circles.
     pub fn is_audio_tool(self) -> bool {
         matches!(self, Program::Voicemod | Program::Obs)
+    }
+
+    /// Whether friends talk in it, and hear the voice mix as your mic.
+    pub fn is_for_friends(self) -> bool {
+        matches!(self, Program::Discord | Program::Roblox | Program::TeamSpeak | Program::Steam)
     }
 }
 
@@ -76,6 +93,7 @@ mod tests {
         assert_eq!(Program::of("NVIDIA Overlay.exe"), Some(Program::Nvidia));
         assert_eq!(Program::of("nvcontainer.exe"), Some(Program::Nvidia));
         assert_eq!(Program::of("NVIDIA Broadcast.exe"), None);
+        assert_eq!(Program::of("ts3client_win64.exe"), Some(Program::TeamSpeak));
         assert_eq!(Program::of("notepad.exe"), None);
         assert!(is_browser("Chrome.exe") && !is_browser("msedgewebview2.exe"));
     }

@@ -9,141 +9,157 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<main id="app">
 
-<header class="top">
-  <div class="brand">
-    <img src="icon.svg" alt="" width="40" height="40">
-    <h1>b3r Mix</h1>
-  </div>
-  <div class="unsaved" id="unsaved" hidden>
-    <button class="undo" id="undo">Undo changes</button>
-    <button class="save" id="save"></button>
-  </div>
-  <div class="segments presets" id="presets" role="group" aria-label="Presets"></div>
-</header>
+<div class="shell" id="shell" hidden>
+<nav class="rail" id="rail" aria-label="Screens"><img class="wide" src="icon.svg" alt="b3r Mix" width="36" height="36"></nav>
 
-<div class="alert" id="mic-lost" role="alert" hidden>
-  <span id="mic-lost-text"></span>
-  <button id="use-backup">Use backup mic</button>
+<main class="page">
+<div class="lost" id="lost" role="alert" hidden><span id="lost-text"></span><button id="lost-fix"></button></div>
+
+<div class="screen" id="mixer" hidden>
+  <header>
+    <h1>Mixer</h1>
+    <div class="segments" role="group" aria-label="Presets">
+      <div class="parts" id="presets"></div>
+      <button class="square" id="new-preset" aria-label="Make a new preset" title="New preset"></button>
+    </div>
+    <button class="square" id="preset-menu" title="Rename or delete"></button>
+    <div class="unsaved" id="unsaved" hidden>
+      <button class="quiet" id="undo">Undo changes</button>
+      <button class="main" id="save"></button>
+    </div>
+  </header>
+
+  <div class="notice" id="notice" role="status" hidden>
+    <span id="notice-text"></span>
+    <button id="notice-fix"></button>
+    <button class="quiet" id="notice-ignore"></button>
+  </div>
+  <div class="notice" id="removed" role="status" hidden>
+    <span id="removed-text"></span>
+    <button id="bring-back">Bring it back</button>
+    <button class="quiet" id="let-go">Close</button>
+  </div>
+
+  <section class="strips" id="strips" aria-label="Channels and outputs">
+    <div class="parts" id="channels"></div>
+    <div class="add"><button id="add" aria-label="Add a channel" title="Add a channel"></button></div>
+    <div class="outs">
+      <div class="outs-head"><h2>Outputs</h2><p class="note">What each place gets in the end</p></div>
+      <div class="outs-body">
+        <div class="scale" aria-hidden="true"><span>0</span><span>−12</span><span>−24</span><span>−36</span><span>−60</span></div>
+        <div class="parts" id="outs"></div>
+      </div>
+      <button class="replay" id="replay"></button>
+    </div>
+  </section>
+
+  <section class="card quick" aria-label="Quick controls">
+    <div class="mics" data-mics><span class="strong">Mic from</span><div class="segments small" role="group" aria-label="Mic source"></div></div>
+    <div class="parts" id="quick-switches"></div>
+    <button id="open-voice"></button>
+  </section>
 </div>
 
-<div class="notice" id="notice" role="status" hidden>
-  <span id="notice-text"></span>
-  <button class="fix" id="notice-fix"></button>
-  <button id="notice-ignore"></button>
+<div class="screen" id="voice" hidden>
+  <header>
+    <h1>Voice</h1>
+    <div class="mics" data-mics><div class="segments" role="group" aria-label="Mic source"></div></div>
+    <span class="note big" id="voice-note"></span>
+  </header>
+  <section class="chain" id="chain" aria-label="Voice effects, in the order your voice goes through them"></section>
+  <section class="pair">
+    <div class="card column" id="check">
+      <h2>Check how you sound</h2>
+      <div class="line" id="mic-level"><span>Your mic</span></div>
+      <button id="try-voice">Record a 5 second test</button>
+    </div>
+    <div class="card column" id="duck">
+      <svg aria-hidden="true" viewBox="0 0 360 72" preserveAspectRatio="none"><path id="duck-shape" fill="#3d434a"/><path d="M124 72V58l8-8 9 9 9-16 9 11 10-17 9 14 9-9 9 12 10-15 9 10 9-7 9 12 9-10 2 9v19z" fill="#4fd08a"/></svg>
+      <p class="note">Grey is the sound that goes down, green is your voice</p>
+      <div class="choices"><span>What goes down</span><div class="parts" id="duck-channels"></div></div>
+      <div id="duck-to"></div>
+    </div>
+  </section>
 </div>
 
-<section class="mixer" id="mixer" aria-label="Mixer">
-  <div class="row heads" id="heads">
-    <p class="corner">Each block sends one sound to one place. Click to turn it on or off.</p>
+<div class="screen" id="apps" hidden>
+  <header>
+    <h1>Apps</h1>
+    <div class="segments" id="which-apps" role="group" aria-label="Which apps to show"></div>
+    <span class="note big">What to choose in each app. While one is open, b3r Mix checks what it uses.</span>
+  </header>
+  <div class="guide">
+    <table>
+      <thead><tr><th scope="col">App</th><th scope="col">Where to find it</th><th scope="col">Choose this</th><th scope="col">Now</th></tr></thead>
+      <tbody id="guide"></tbody>
+    </table>
   </div>
-</section>
+</div>
 
-<section class="panels" aria-label="Settings">
-  <div class="panel spread">
-    <div class="panel-head">
-      <h2>Your mic</h2>
-      <div class="segments small" id="sources" role="group" aria-label="Mic source"></div>
+<div class="screen" id="settings" hidden>
+  <header><h1>Settings</h1></header>
+  <div class="pair">
+    <div class="cards">
+      <section class="card"><h2>What you use b3r Mix for</h2><div class="rows" id="uses"></div></section>
+      <section class="card">
+        <h2>Hotkeys</h2>
+        <div class="rows" id="hotkeys"></div>
+        <button id="add-hotkey">Add a hotkey</button>
+        <div class="jobs" id="jobs" hidden>
+          <div class="line"><span class="strong">What should it do?</span><button class="quiet" id="no-hotkey">Cancel</button></div>
+          <div class="choices" id="job-list"></div>
+        </div>
+        <p class="note">Click a shortcut, then press the new keys. They also work while you’re in a game.</p>
+      </section>
     </div>
-    <div class="line">
-      <div><div class="strong">Hear myself</div><div class="note">Check your changed voice in your headphones</div></div>
-      <button class="switch" id="hear" aria-label="Hear myself"><span><span></span></span></button>
-    </div>
-    <div class="cleanup">
-      <div><div class="strong">Mic cleanup</div><div class="note" id="clean-note"></div></div>
-      <div class="cleaners" id="cleaners"></div>
+    <div class="cards">
+      <section class="card column">
+        <h2>Updates</h2>
+        <div><p class="strong" id="update-text" role="status"></p><p class="note">b3r Mix looks for new versions when it starts and every 6 hours. It never installs one without asking.</p></div>
+        <p class="problem" id="update-problem" role="alert"></p>
+        <div class="buttons"><button class="main" id="update-now">Update now</button><button id="look-now"></button></div>
+      </section>
+      <section class="card column">
+        <h2>Cables</h2>
+        <div><p class="strong" id="cable-text"></p><p class="note">They carry your mixes to other apps, on the audio driver that comes with Steam.</p></div>
+        <p class="problem" id="cable-problem" role="alert"></p>
+        <div class="buttons"><button class="main" id="fix-cables"></button><button id="run-setup">Go through setup again</button></div>
+      </section>
+      <section class="card column">
+        <h2>Help and about</h2>
+        <div><p class="strong">Something isn’t right?</p><p class="note">Save a problem report and send it along with <button class="link" id="ask" aria-label="Ask your question on the page of b3r Mix">your question</button>. It lists your devices, settings and errors, and has no sound in it. b3r Mix sends nothing by itself.</p></div>
+        <button id="save-report">Save a problem report</button>
+        <p id="report-text" role="status"></p>
+        <p class="note about">b3r Mix is made by b3r. It isn’t connected to Valve, Discord, Roblox, NVIDIA, OBS or Voicemod. <button class="link" id="licences">Licences of its parts</button></p>
+      </section>
     </div>
   </div>
-
-  <div class="panel">
-    <div class="line tall">
-      <h2>Lower music when I talk</h2>
-      <button class="switch" id="duck" aria-label="Lower music when I talk"><span><span></span></span></button>
-    </div>
-    <svg class="duck-picture" aria-hidden="true" viewBox="0 0 360 84" preserveAspectRatio="none"><path id="duck-path" fill="#ffd166"/><path d="M120 84V66l8-10 9 12 9-20 9 14 10-22 9 18 9-12 9 16 10-20 9 14 9-10 9 16 9-14 2 12v24z" fill="#ff9a5c"/></svg>
-    <div class="note"><strong class="music">Music</strong> drops while your <strong class="voice">voice</strong> is on</div>
-    <div class="duck-to">
-      <div class="line baseline"><span class="strong">Lower music to</span><span class="number" id="duck-number"></span></div>
-      <div class="slider music" id="duck-slider"></div>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="line tall"><h2>Hotkeys</h2></div>
-    <div class="hotkeys" id="hotkeys"></div>
-    <p class="note" id="hotkey-note" role="status"></p>
-  </div>
-</section>
-
-<footer class="devices-bar" id="devices-bar">
-  <span id="devices-text" role="status"></span>
-  <button class="quiet" id="open-updates"></button>
-  <button id="open-guide">Setup guide</button>
-  <button id="open-setup">Sound setup</button>
-</footer>
+</div>
 </main>
-
-<div class="tuner" id="tuner" popover>
-  <h3 id="tuner-title"></h3>
-  <p class="note" id="tuner-note"></p>
-  <div id="tuner-sliders"></div>
 </div>
 
-<div class="tuner" id="trial" popover>
-  <h3 id="trial-title"></h3>
-  <p class="note" id="trial-text" role="status"></p>
-  <div id="trial-progress"></div>
-  <button id="trial-button"></button>
-</div>
-
-<dialog id="setup" aria-labelledby="setup-title">
-  <div class="dialog-head">
-    <h2 id="setup-title">Sound setup</h2>
-    <button id="close-setup">Done</button>
-  </div>
-  <div class="dialog-body" id="setup-body"></div>
-</dialog>
-
-<dialog id="guide" aria-labelledby="guide-title">
-  <div class="dialog-head">
-    <h2 id="guide-title">Setup guide</h2>
-    <button id="close-guide">Done</button>
-  </div>
-  <p class="note">This is what to choose in each app. While an app is open, b3r Mix also checks what it uses.</p>
-  <div id="guide-body"></div>
-</dialog>
-
-<dialog id="updates" aria-labelledby="updates-title">
-  <div class="dialog-head">
-    <h2 id="updates-title">Updates</h2>
-    <button id="close-updates">Done</button>
-  </div>
-  <p id="updates-text" role="status"></p>
-  <div id="has-key">
-    <p class="note">b3r Mix looks for new versions when it starts and every 6 hours. It never installs one without asking.</p>
-    <div class="actions">
-      <button class="main" id="update-now">Update now</button>
-      <button id="look-now">Look now</button>
-      <button id="forget-key">Remove the key</button>
+<div class="setup" id="setup" hidden>
+  <nav class="steps" id="steps" aria-label="Setup steps">
+    <div class="brand wide"><img src="icon.svg" alt="" width="32" height="32"><span>b3r Mix</span></div>
+    <div class="parts" id="step-list"></div>
+    <button class="quiet skip" id="skip">Skip setup</button>
+  </nav>
+  <main class="stage">
+    <div id="stage"></div>
+    <div class="buttons onward">
+      <button id="next"></button>
+      <button class="quiet" id="back">Back</button>
+      <span role="status" id="next-note"></span>
     </div>
-  </div>
-  <div id="key-steps">
-    <ol>
-      <li>Open GitHub’s page for a new key. Most of it is filled in already. <button class="main" id="open-key-page">Open GitHub</button></li>
-      <li>Under “Repository access”, choose “Only select repositories” and pick “b3r-mix”.</li>
-      <li>Press “Generate token” at the bottom, then copy the key that GitHub shows you.</li>
-      <li>
-        <form id="key-form">
-          <label for="key">Paste the key here.</label>
-          <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" required>
-          <button class="main" id="use-key">Use this key</button>
-        </form>
-      </li>
-    </ol>
-    <p class="note">The key can only read the builds of b3r Mix. Windows keeps it on this PC, and you can delete it on GitHub at any time.</p>
-  </div>
-  <p class="problem" id="updates-problem" role="alert"></p>
-</dialog>
+  </main>
+</div>
+
+<section class="trial" id="trial" aria-label="Sound test" hidden>
+  <div class="line"><h2 id="trial-title"></h2><button class="square" id="close-trial" aria-label="Close"></button></div>
+  <p id="trial-text" role="status"></p>
+  <button class="main" id="again">Test again</button>
+</section>
+
 </body>
 </html>

@@ -1,0 +1,559 @@
+{
+ "preset": "streaming",
+ "presets": {
+  "gaming": {
+   "mix": [
+    [
+     {
+      "on": false,
+      "vol": 50
+     },
+     {
+      "on": false,
+      "vol": 90
+     },
+     {
+      "on": true,
+      "vol": 90
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 80
+     },
+     {
+      "on": false,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 40
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 75
+     },
+     {
+      "on": false,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 50
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 40
+     },
+     {
+      "on": false,
+      "vol": 25
+     },
+     {
+      "on": false,
+      "vol": 20
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 80
+     },
+     {
+      "on": false,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 40
+     }
+    ]
+   ],
+   "clean": {
+    "voicemod": {
+     "noise": {
+      "on": false,
+      "strength": 85
+     },
+     "gate": {
+      "on": false,
+      "thresholdDb": -45,
+      "releaseMs": 250
+     },
+     "eq": {
+      "on": false,
+      "lowCutHz": 80,
+      "bassDb": -2,
+      "middleDb": 0,
+      "trebleDb": 3
+     },
+     "comp": {
+      "on": false,
+      "amount": 50,
+      "boostDb": 4
+     }
+    },
+    "backup": {
+     "noise": {
+      "on": true,
+      "strength": 85
+     },
+     "gate": {
+      "on": false,
+      "thresholdDb": -45,
+      "releaseMs": 250
+     },
+     "eq": {
+      "on": false,
+      "lowCutHz": 80,
+      "bassDb": -2,
+      "middleDb": 0,
+      "trebleDb": 3
+     },
+     "comp": {
+      "on": false,
+      "amount": 50,
+      "boostDb": 4
+     }
+    }
+   }
+  },
+  "streaming": {
+   "mix": [
+    [
+     {
+      "on": false,
+      "vol": 50
+     },
+     {
+      "on": true,
+      "vol": 90
+     },
+     {
+      "on": true,
+      "vol": 90
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 80
+     },
+     {
+      "on": true,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 40
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 75
+     },
+     {
+      "on": true,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 50
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 45
+     },
+     {
+      "on": true,
+      "vol": 25
+     },
+     {
+      "on": true,
+      "vol": 25
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 80
+     },
+     {
+      "on": true,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 40
+     }
+    ]
+   ],
+   "clean": {
+    "voicemod": {
+     "noise": {
+      "on": false,
+      "strength": 85
+     },
+     "gate": {
+      "on": false,
+      "thresholdDb": -45,
+      "releaseMs": 250
+     },
+     "eq": {
+      "on": false,
+      "lowCutHz": 80,
+      "bassDb": -2,
+      "middleDb": 0,
+      "trebleDb": 3
+     },
+     "comp": {
+      "on": false,
+      "amount": 50,
+      "boostDb": 4
+     }
+    },
+    "backup": {
+     "noise": {
+      "on": true,
+      "strength": 85
+     },
+     "gate": {
+      "on": false,
+      "thresholdDb": -45,
+      "releaseMs": 250
+     },
+     "eq": {
+      "on": false,
+      "lowCutHz": 80,
+      "bassDb": -2,
+      "middleDb": 0,
+      "trebleDb": 3
+     },
+     "comp": {
+      "on": false,
+      "amount": 50,
+      "boostDb": 4
+     }
+    }
+   }
+  },
+  "brb": {
+   "mix": [
+    [
+     {
+      "on": false,
+      "vol": 50
+     },
+     {
+      "on": false,
+      "vol": 90
+     },
+     {
+      "on": false,
+      "vol": 90
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 50
+     },
+     {
+      "on": false,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 40
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 75
+     },
+     {
+      "on": false,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 50
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 45
+     },
+     {
+      "on": true,
+      "vol": 70
+     },
+     {
+      "on": false,
+      "vol": 20
+     }
+    ],
+    [
+     {
+      "on": true,
+      "vol": 50
+     },
+     {
+      "on": false,
+      "vol": 60
+     },
+     {
+      "on": false,
+      "vol": 40
+     }
+    ]
+   ],
+   "clean": {
+    "voicemod": {
+     "noise": {
+      "on": false,
+      "strength": 85
+     },
+     "gate": {
+      "on": false,
+      "thresholdDb": -45,
+      "releaseMs": 250
+     },
+     "eq": {
+      "on": false,
+      "lowCutHz": 80,
+      "bassDb": -2,
+      "middleDb": 0,
+      "trebleDb": 3
+     },
+     "comp": {
+      "on": false,
+      "amount": 50,
+      "boostDb": 4
+     }
+    },
+    "backup": {
+     "noise": {
+      "on": true,
+      "strength": 85
+     },
+     "gate": {
+      "on": false,
+      "thresholdDb": -45,
+      "releaseMs": 250
+     },
+     "eq": {
+      "on": false,
+      "lowCutHz": 80,
+      "bassDb": -2,
+      "middleDb": 0,
+      "trebleDb": 3
+     },
+     "comp": {
+      "on": false,
+      "amount": 50,
+      "boostDb": 4
+     }
+    }
+   }
+  }
+ },
+ "live": {
+  "mix": [
+   [
+    {
+     "on": false,
+     "vol": 50
+    },
+    {
+     "on": true,
+     "vol": 90
+    },
+    {
+     "on": true,
+     "vol": 90
+    }
+   ],
+   [
+    {
+     "on": true,
+     "vol": 80
+    },
+    {
+     "on": true,
+     "vol": 60
+    },
+    {
+     "on": false,
+     "vol": 40
+    }
+   ],
+   [
+    {
+     "on": true,
+     "vol": 75
+    },
+    {
+     "on": true,
+     "vol": 60
+    },
+    {
+     "on": false,
+     "vol": 50
+    }
+   ],
+   [
+    {
+     "on": true,
+     "vol": 25
+    },
+    {
+     "on": true,
+     "vol": 25
+    },
+    {
+     "on": true,
+     "vol": 25
+    }
+   ],
+   [
+    {
+     "on": true,
+     "vol": 80
+    },
+    {
+     "on": true,
+     "vol": 60
+    },
+    {
+     "on": false,
+     "vol": 40
+    }
+   ]
+  ],
+  "clean": {
+   "voicemod": {
+    "noise": {
+     "on": true,
+     "strength": 85
+    },
+    "gate": {
+     "on": true,
+     "thresholdDb": -45,
+     "releaseMs": 250
+    },
+    "eq": {
+     "on": false,
+     "lowCutHz": 80,
+     "bassDb": -2,
+     "middleDb": 0,
+     "trebleDb": 3
+    },
+    "comp": {
+     "on": true,
+     "amount": 50,
+     "boostDb": 4
+    }
+   },
+   "backup": {
+    "noise": {
+     "on": true,
+     "strength": 85
+    },
+    "gate": {
+     "on": false,
+     "thresholdDb": -45,
+     "releaseMs": 250
+    },
+    "eq": {
+     "on": false,
+     "lowCutHz": 80,
+     "bassDb": -2,
+     "middleDb": 0,
+     "trebleDb": 3
+    },
+    "comp": {
+     "on": false,
+     "amount": 50,
+     "boostDb": 4
+    }
+   }
+  }
+ },
+ "muted": [
+  false,
+  false,
+  true,
+  false,
+  false
+ ],
+ "source": "voicemod",
+ "duck": {
+  "on": true,
+  "to": 50
+ },
+ "hotkeys": {
+  "mic": "Ctrl+Alt+KeyV",
+  "discord": "Ctrl+Alt+KeyD",
+  "backup": ""
+ },
+ "devices": {
+  "inputs": [
+   {
+    "kind": "recording",
+    "id": "mic1",
+    "name": "Microphone (Voicemod Virtual Audio Device (WDM))"
+   },
+   {
+    "kind": "recording",
+    "id": "mic2",
+    "name": "Headset Microphone (Arctis 7 Chat)"
+   },
+   {
+    "kind": "others"
+   },
+   {
+    "kind": "app",
+    "exe": "Discord.exe"
+   },
+   {
+    "kind": "app",
+    "exe": "Spotify.exe"
+   },
+   {
+    "kind": "browsers"
+   }
+  ],
+  "outputs": [
+   {
+    "id": "out Headphones (Arctis 7 Game)",
+    "name": "Headphones (Arctis 7 Game)"
+   },
+   {
+    "id": "out b3r Mix Stream (b3r Mix Stream)",
+    "name": "b3r Mix Stream (b3r Mix Stream)"
+   },
+   {
+    "id": "out b3r Mix Voice (b3r Mix Voice)",
+    "name": "b3r Mix Voice (b3r Mix Voice)"
+   },
+   {
+    "id": "out b3r Mix Replay (b3r Mix Replay)",
+    "name": "b3r Mix Replay (b3r Mix Replay)"
+   }
+  ]
+ },
+ "ignored": [
+  "app obs"
+ ]
+}

@@ -64,7 +64,7 @@ fn main() -> Result<(), String> {
         }
         ["cables", what] => {
             match what {
-                "create" => cables::create().map_err(CableError::text)?,
+                "create" => cables::create(&Cable::ALL).map_err(CableError::text)?,
                 "remove" => cables::remove().map_err(CableError::text)?,
                 _ => {}
             }
@@ -80,7 +80,7 @@ fn source(kind: &str, name: &str) -> Result<Input, String> {
     Ok(match kind {
         "recording" => Input::Recording(device),
         "playback" => Input::Playback(device),
-        "app" => Input::App { exe: name.into() },
+        "app" => Input::app(name, ""),
         _ => return Err(format!("can't listen to a {kind}")),
     })
 }
@@ -134,7 +134,7 @@ fn record(input: &Input, start: Instant, seconds: f64) -> Result<(Vec<Frame>, f6
             backend::prepare_audio_thread();
             let run = Run { stop: &stop, started: &|| {} };
             match input {
-                Input::App { exe } => match apps::starters(&backend::processes(), exe).first() {
+                Input::App { exe, .. } => match apps::starters(&backend::processes(), exe).first() {
                     Some(pid) => backend::listen(*pid, &run, |frames, _| ring.push(frames)),
                     None => Err(Failure::Missing),
                 },

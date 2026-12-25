@@ -1,15 +1,26 @@
 //! Helps with choosing sound devices.
 
 use crate::engine::{DeviceInfo, DeviceList};
-use crate::model::{DeviceRef, Devices, Input, InputSlot, OutputSlot, OUTPUTS};
+use crate::model::{Action, DeviceRef, Input, Settings, HEADPHONES, OUTPUTS};
 
 /// Words in the names of devices that only exist in software.
-const VIRTUAL: [&str; 8] =
-    ["virtual", "cable", "vb-audio", "voicemod", "voicemeeter", "wave link", "steam streaming", "b3r mix"];
+const VIRTUAL: [&str; 7] =
+    ["virtual", "cable", "vb-audio", "voicemeeter", "wave link", "steam streaming", "b3r mix"];
+
+/// Words in the names of mics that carry a changed voice.
+const VOICE_CHANGERS: [&str; 4] = ["voicemod", "voice.ai", "morphvox", "clownfish"];
 
 pub(crate) fn is_virtual(name: &str) -> bool {
+    has_word(name, &VIRTUAL) || is_voice_changer(name)
+}
+
+fn is_voice_changer(name: &str) -> bool {
+    has_word(name, &VOICE_CHANGERS)
+}
+
+fn has_word(name: &str, words: &[&str]) -> bool {
     let name = name.to_lowercase();
-    VIRTUAL.iter().any(|word| name.contains(word))
+    words.iter().any(|word| name.contains(word))
 }
 
 /// The device Windows uses by default if it is a real one, or else the first real one.
@@ -19,38 +30,54 @@ pub fn real_device(devices: &[DeviceInfo]) -> Option<DeviceRef> {
     real.first().map(|d| DeviceRef { id: d.id.clone(), name: d.name.clone() })
 }
 
-/// A starting point for the first run: Voicemod, the real mic, the headphones and the
-/// usual apps. The cables are added with a button in the sound setup.
-pub fn first_devices(list: &DeviceList) -> Devices {
-    let voicemod = list
-        .recording
-        .iter()
-        .find(|d| d.name.to_lowercase().contains("voicemod"))
-        .map(|d| DeviceRef { id: d.id.clone(), name: d.name.clone() });
-
-    let mut devices = Devices::default();
-    devices.inputs[InputSlot::Voicemod as usize] = voicemod.map_or(Input::None, Input::Recording);
-    devices.inputs[InputSlot::Backup as usize] =
-        real_device(&list.recording).map_or(Input::None, Input::Recording);
-    devices.outputs[OutputSlot::Headphones as usize] = real_device(&list.playback);
-    choose_apps(&mut devices);
-    devices
+/// The mic that someone talks into, whatever else it goes through after.
+pub fn own_mic(settings: &Settings, list: &DeviceList) -> Option<DeviceRef> {
+    let chosen = [&settings.mics.main, &settings.mics.backup].into_iter().flatten();
+    let mut real = chosen.filter(|mic| !is_virtual(&mic.name));
+    real.find_map(|mic| here(mic, &list.recording)).or_else(|| real_device(&list.recording))
 }
 
-/// Every other app counts as the game, which saves choosing each new one.
-pub fn choose_apps(devices: &mut Devices) {
-    devices.inputs[InputSlot::Game as usize] = Input::Others;
-    devices.inputs[InputSlot::Discord as usize] = Input::App { exe: "Discord.exe".into() };
-    devices.inputs[InputSlot::Music as usize] = Input::App { exe: "Spotify.exe".into() };
-    devices.inputs[InputSlot::Browser as usize] = Input::Browsers;
+/// The device as Windows knows it now, if it's connected.
+pub fn here(wanted: &DeviceRef, list: &[DeviceInfo]) -> Option<DeviceRef> {
+    let same =
+        list.iter().find(|d| d.id == wanted.id).or_else(|| list.iter().find(|d| d.name == wanted.name));
+    same.map(|d| DeviceRef { id: d.id.clone(), name: d.name.clone() })
+}
+
+/// A starting point for the first run. A voice changer comes before the real mic, which it
+/// listens to itself. `programs` are the ones on this PC, as in [`crate::engine::installed`].
+pub fn first_settings(list: &DeviceList, programs: &[String]) -> Settings {
+    let changer = list.recording.iter().find(|d| is_voice_changer(&d.name));
+    let changer = changer.map(|d| DeviceRef { id: d.id.clone(), name: d.name.clone() });
+    let mut settings = Settings::default();
+    let real = real_device(&list.recording);
+    (settings.mics.main, settings.mics.backup) =
+        if changer.is_some() { (changer, real) } else { (real, None) };
+    settings.outputs[HEADPHONES] = real_device(&list.playback);
+
+    let is_there = |exe: &str, name: &str| {
+        let mut known = programs.iter().chain(list.apps.iter().map(|app| &app.exe));
+        known.any(|found| found.eq_ignore_ascii_case(exe) || found.eq_ignore_ascii_case(name))
+    };
+    for channel in settings.channels.clone() {
+        match channel.from {
+            Input::App { exe, name } if !is_there(&exe, &name) => {
+                settings.apply(Action::RemoveChannel { id: channel.id });
+            }
+            _ => {}
+        }
+    }
+    settings.apply(Action::LetGo);
+    settings
 }
 
 /// Which outputs go to a device that is also listened to. Those would hear themselves,
 /// over and over.
-pub fn loops(devices: &Devices) -> [bool; OUTPUTS] {
-    std::array::from_fn(|slot| {
-        let Some(output) = &devices.outputs[slot] else { return false };
-        devices.inputs.iter().any(|input| match input {
+pub fn loops(settings: &Settings) -> [bool; OUTPUTS] {
+    let (inputs, outputs) = (settings.inputs(), settings.outputs());
+    outputs.map(|output| {
+        let Some(output) = output else { return false };
+        inputs.iter().any(|input| match input {
             Input::Playback(source) => source.id == output.id,
             Input::Recording(source) => same_cable(&output.name, &source.name),
             _ => false,
@@ -96,8 +123,8 @@ mod tests {
     }
 
     #[test]
-    fn the_first_run_finds_voicemod_the_real_mic_and_headphones() {
-        let list = DeviceList {
+    fn the_first_run_finds_the_mics_and_headphones() {
+        let mut list = DeviceList {
             recording: vec![
                 info("CABLE Output (VB-Audio Virtual Cable)", false),
                 info("Microphone (Voicemod Virtual Audio Device (WDM))", true),
@@ -109,14 +136,28 @@ mod tests {
             ],
             apps: vec![],
         };
-        let devices = first_devices(&list);
-        assert_eq!(
-            devices.inputs[0],
-            Input::Recording(device("Microphone (Voicemod Virtual Audio Device (WDM))"))
-        );
-        assert_eq!(devices.inputs[1], Input::Recording(device("Microphone (HyperX QuadCast)")));
-        assert_eq!(devices.outputs[0], Some(device("Monitor (NVIDIA High Definition Audio)")));
-        assert_eq!(devices.outputs[1], None);
+        let settings = first_settings(&list, &[]);
+        let voicemod = device("Microphone (Voicemod Virtual Audio Device (WDM))");
+        assert_eq!(settings.mics.main, Some(voicemod));
+        assert_eq!(settings.mics.backup, Some(device("Microphone (HyperX QuadCast)")));
+        assert_eq!(settings.outputs[0], Some(device("Monitor (NVIDIA High Definition Audio)")));
+        assert_eq!(settings.outputs[1], None);
+
+        list.recording.remove(1);
+        let without = first_settings(&list, &[]);
+        assert_eq!(without.mics.main, Some(device("Microphone (HyperX QuadCast)")));
+        assert_eq!(without.mics.backup, None, "it can be chosen later");
+    }
+
+    #[test]
+    fn the_first_run_has_channels_for_the_apps_on_this_pc() {
+        let names = |settings: Settings| settings.channels.into_iter().map(|c| c.name).collect::<Vec<_>>();
+        let programs = ["Discord", "OBS Studio (64bit)"].map(String::from);
+        assert_eq!(names(first_settings(&DeviceList::default(), &programs)), ["Game", "Chat", "Browser"]);
+        let from_the_store = ["spotify.exe".to_string()];
+        let settings = first_settings(&DeviceList::default(), &from_the_store);
+        assert_eq!(settings.removed(), None);
+        assert_eq!(names(settings), ["Game", "Music", "Browser"]);
     }
 
     #[test]
@@ -127,14 +168,18 @@ mod tests {
             "CABLE Input (VB-Audio Virtual Cable)",
             "b3r Mix Replay (b3r Mix Replay)",
         ];
-        let mut devices = Devices { outputs: outputs.map(|name| Some(device(name))), ..Devices::default() };
-        devices.inputs[1] = Input::Recording(device("Headset (WH-1000XM4)"));
-        devices.inputs[2] = Input::Recording(device("CABLE-A Output (VB-Audio Cable A)"));
-        assert_eq!(loops(&devices), [false; OUTPUTS]);
+        let mut settings = Settings::default();
+        settings.ready = true;
+        settings.outputs = outputs.map(|name| Some(device(name)));
+        settings.mics.backup = Some(device("Headset (WH-1000XM4)"));
+        settings.channels[0].from = Input::Recording(device("CABLE-A Output (VB-Audio Cable A)"));
+        assert_eq!(loops(&settings), [false; OUTPUTS]);
 
-        devices.inputs[3] = Input::Recording(device("CABLE Output (VB-Audio Virtual Cable)"));
-        devices.inputs[4] = Input::Playback(device("Headset (WH-1000XM4)"));
-        assert_eq!(loops(&devices), [true, false, true, false]);
+        settings.channels[1].from = Input::Recording(device("CABLE Output (VB-Audio Virtual Cable)"));
+        settings.channels[2].from = Input::Playback(device("Headset (WH-1000XM4)"));
+        assert_eq!(loops(&settings), [true, false, true, false]);
+        settings.uses.voice = false;
+        assert_eq!(loops(&settings), [true, false, false, false], "nothing plays into that one now");
     }
 
     #[test]

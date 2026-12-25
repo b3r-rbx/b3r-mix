@@ -6,7 +6,7 @@ use crate::backend::{self, Session, Sessions};
 use crate::engine::{lock, spawn, Shared, StreamStatus, Worker};
 use crate::level::{self, Track, GENTLE_DB, QUICK_DB, QUIETEST, STEP};
 use crate::mixer::volume_gain;
-use crate::model::{Input, Settings, HEADPHONES, INPUTS, MUSIC, STREAM, VOICE};
+use crate::model::{Input, Settings, HEADPHONES, INPUTS, STREAM, VOICE};
 use crate::programs::Program;
 use crate::ring::Ring;
 use crate::{Frame, SAMPLE_RATE};
@@ -65,7 +65,7 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
         };
         let mut volumes = Volumes::load(file);
         let mut channels: [Channel; INPUTS] = Default::default();
-        let mut inputs = Default::default();
+        let mut inputs: [Input; INPUTS] = Default::default();
         let mut players = Players::default();
         let mut recorders = Recorders::default();
         let mut looked = None::<Instant>;
@@ -73,10 +73,9 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
 
         while !shared.stopped() {
             let settings = lock(&shared.settings).clone();
-            let changed = inputs != settings.devices.inputs;
+            let changed = std::mem::replace(&mut inputs, settings.inputs()) != inputs;
             if changed || news.swap(false, Ordering::Relaxed) || looked.is_none_or(|t| t.elapsed() > LOOK) {
                 looked = Some(Instant::now());
-                inputs = settings.devices.inputs.clone();
                 let now = sessions.list();
                 let processes = backend::processes();
                 let others = channels.iter().zip(&inputs).filter(|(_, input)| **input == Input::Others);
@@ -218,7 +217,7 @@ fn wanted(slot: usize, settings: &Settings, shared: &Shared) -> f32 {
 fn chosen(slot: usize, settings: &Settings, duck_gain: f32) -> f32 {
     let Some(channel) = channel_of(slot) else { return 1.0 };
     let gain = settings.volume(channel, HEADPHONES).map_or(0.0, volume_gain);
-    if channel == MUSIC {
+    if settings.duck.channels.contains(&channel) {
         gain * duck_gain
     } else {
         gain
@@ -398,9 +397,9 @@ impl Volumes {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
-    use crate::model::{Cell, BROWSER, DISCORD, GAME};
+    use crate::model::{row, BROWSER, CHAT, GAME, MUSIC};
 
-    const GAME_SLOT: usize = 2;
+    const GAME_SLOT: usize = GAME + 1;
 
     fn session(pid: u32, app: &str, id: &str, volume: f32) -> Session {
         let session = Session { pid, app: app.into(), id: id.into(), ..Session::default() };
@@ -553,11 +552,9 @@ mod tests {
     #[test]
     fn the_headphones_column_decides_how_loud_an_app_plays() {
         let mut settings = Settings::default();
-        settings.live.mix[GAME][HEADPHONES] = Cell { on: true, vol: 50 };
-        settings.live.mix[MUSIC][HEADPHONES] = Cell { on: true, vol: 100 };
-        settings.live.mix[BROWSER][HEADPHONES] = Cell { on: true, vol: 10 };
-        settings.muted[DISCORD] = true;
-        let each: [f32; INPUTS] = std::array::from_fn(|slot| chosen(slot, &settings, 0.1));
-        assert_eq!(each, [1.0, 1.0, 0.25, 0.0, 0.1, volume_gain(10)]);
+        settings.live.extend([(GAME, row(50, 0, 0)), (MUSIC, row(100, 0, 0)), (BROWSER, row(10, 0, 0))]);
+        settings.muted.insert(CHAT);
+        let each: Vec<f32> = (0..7).map(|slot| chosen(slot, &settings, 0.1)).collect();
+        assert_eq!(each, [1.0, 1.0, 0.25, 0.0, 0.1, volume_gain(10), 0.0], "the last one is empty");
     }
 }

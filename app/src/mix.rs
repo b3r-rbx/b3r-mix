@@ -1,13 +1,15 @@
 //! The running mixer together with its settings.
 
-use crate::store;
 use crate::update::{self, News};
-use b3rmix_engine::cables::{find, Cable};
-use b3rmix_engine::engine::{is_running, list_devices, Engine, Meters, Status, StreamStatus};
+use crate::{problems, store};
+use b3rmix_engine::cables::{find, Cable, Cables};
+use b3rmix_engine::engine::{
+    installed, is_running, list_devices, AppInfo, DeviceInfo, DeviceList, Engine, Meters, Status,
+    StreamStatus,
+};
 use b3rmix_engine::guide::{best_default, Guide, Seen, Warning};
 use b3rmix_engine::model::{
-    Action, DeviceRef, Devices, HotkeyId, Hotkeys, Input, InputSlot, MicSource, OutputSlot, Settings,
-    DISCORD, MIC, OUTPUTS,
+    Action, Channel, DeviceRef, Hotkey, Job, MicSource, OutputSlot, Settings, OUTPUTS,
 };
 use b3rmix_engine::setup;
 use serde::Serialize;
@@ -16,27 +18,21 @@ use std::time::{Duration, Instant};
 
 const VOICEMOD_CHECK: Duration = Duration::from_secs(2);
 
-/// The cables that exist, with the output that belongs in each.
-fn own_cables() -> impl Iterator<Item = (OutputSlot, DeviceRef)> {
-    [
-        (OutputSlot::Stream, Cable::Stream),
-        (OutputSlot::Voice, Cable::Voice),
-        (OutputSlot::Replay, Cable::Replay),
-    ]
-    .into_iter()
-    .filter_map(|(slot, cable)| Some((slot, find(cable)?.playback)))
-}
-
 /// Everything the window shows, apart from the meters.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     version: &'static str,
+    /// Higher each time, so that the window knows which one is newer.
+    number: u64,
     settings: Settings,
     changed: bool,
+    /// The channel that was just removed, and can come back.
+    removed: Option<Channel>,
     /// Outputs that would feed back into themselves.
     loops: [bool; OUTPUTS],
-    taken_hotkeys: Vec<HotkeyId>,
+    /// Shortcuts that don't work, because another app has them.
+    taken_hotkeys: Vec<Job>,
     #[serde(flatten)]
     now: Now,
 }
@@ -46,7 +42,14 @@ pub struct View {
 #[serde(rename_all = "camelCase")]
 struct Now {
     status: Status,
-    voicemod_lost: bool,
+    /// Whether the mic in use stopped, so that nobody can hear the person.
+    mic_lost: bool,
+    /// Whether the other mic would work.
+    has_spare_mic: bool,
+    devices: DeviceList,
+    /// Nothing until somebody looked.
+    cables: Option<Cables>,
+    guide: Guide,
     notice: Option<Notice>,
     update: News,
 }
@@ -64,88 +67,93 @@ pub struct Mix {
     engine: Option<Engine>,
     file: PathBuf,
     unsaved: bool,
-    taken_hotkeys: Vec<HotkeyId>,
+    /// The shortcuts that are claimed.
+    hotkeys: Vec<Hotkey>,
+    taken_hotkeys: Vec<Job>,
     voicemod_open: bool,
     voicemod_checked: Instant,
     seen: Seen,
+    cables: Option<Cables>,
     news: News,
     /// What the window knows by now.
     shown: Option<Now>,
+    /// How often it was told.
+    views: u64,
 }
 
 impl Mix {
     pub fn start(file: PathBuf, volumes: PathBuf) -> Self {
         let saved = store::load(&file);
-        let mut unsaved = saved.is_none();
-        let mut settings = saved.unwrap_or_else(|| {
-            let mut settings = Settings::default();
-            if let Ok(list) = list_devices() {
-                settings.devices = setup::first_devices(&list);
-            }
-            for (output, cable) in own_cables() {
-                settings.apply(Action::SetOutput { slot: output, device: Some(cable) });
-            }
+        let unsaved = saved.is_none();
+        let settings = saved.unwrap_or_else(|| {
+            let mut settings = setup::first_settings(&list_devices().unwrap_or_default(), &installed());
+            use_cables(&Cable::ALL, |action| settings.apply(action));
             settings
         });
-        // Version 0.1.0 needed a cable for these, so they were left empty at first.
-        if settings.devices.inputs[InputSlot::Game as usize..].iter().all(|input| *input == Input::None) {
-            setup::choose_apps(&mut settings.devices);
-            unsaved = true;
-        }
         Self {
             engine: Some(Engine::start(&settings, volumes)),
             settings,
             file,
             unsaved,
+            hotkeys: Vec::new(),
             taken_hotkeys: Vec::new(),
             voicemod_open: is_running("voicemod"),
             voicemod_checked: Instant::now(),
             seen: Seen::default(),
-            news: if update::key::read().is_some() { News::Waiting } else { News::NoKey },
+            cables: None,
+            news: News::default(),
             shown: None,
+            views: 0,
         }
     }
 
     pub fn apply(&mut self, action: Action) {
+        let new_use = match action {
+            Action::SetUse { slot, on: true } => Cable::ALL.into_iter().find(|cable| cable.slot() == slot),
+            _ => None,
+        };
         self.settings.apply(action);
         self.unsaved = true;
         if let Some(engine) = &mut self.engine {
             engine.update(&self.settings);
         }
-    }
-
-    /// Sends everything for other apps into b3r Mix's own cables.
-    pub fn use_cables(&mut self) {
-        for (slot, device) in own_cables() {
-            self.apply(Action::SetOutput { slot, device: Some(device) });
+        if let Some(cable) = new_use.filter(|cable| cable.fits(&self.settings)) {
+            self.use_cables(&[cable]);
         }
     }
 
-    pub fn devices(&self) -> &Devices {
-        &self.settings.devices
+    /// Sends the sound for other apps into these cables, as far as they exist.
+    pub fn use_cables(&mut self, cables: &[Cable]) {
+        use_cables(cables, |action| self.apply(action));
     }
 
-    pub fn press(&mut self, id: HotkeyId) {
-        let action = match id {
-            HotkeyId::Mic => Action::ToggleMute { channel: MIC },
-            HotkeyId::Discord => Action::ToggleMute { channel: DISCORD },
-            // Pressing again goes back, but never to a Voicemod that isn't there.
-            HotkeyId::Backup => Action::SetSource {
-                source: match self.settings.source {
-                    MicSource::Backup if !self.voicemod_gone() => MicSource::Voicemod,
-                    _ => MicSource::Backup,
-                },
-            },
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn press(&mut self, job: Job) {
+        let action = match job {
+            Job::Mute { channel } => Action::ToggleMute { channel },
+            Job::Preset { id } => Action::PickPreset { id },
+            // Never to a mic that isn't there.
+            Job::Mic if self.is_gone(self.other_mic()) => return,
+            Job::Mic => Action::UseMic { mic: self.other_mic() },
         };
         self.apply(action);
     }
 
-    pub fn hotkeys(&self) -> &Hotkeys {
-        &self.settings.hotkeys
+    /// The shortcuts that have something to do.
+    pub fn hotkeys(&self) -> Vec<Hotkey> {
+        self.settings.hotkeys.iter().filter(|hotkey| self.settings.can_do(hotkey.job)).cloned().collect()
     }
 
-    pub fn set_taken_hotkeys(&mut self, taken: Vec<HotkeyId>) {
-        self.taken_hotkeys = taken;
+    /// Whether others have to be claimed than the ones that are.
+    pub fn hotkeys_changed(&self) -> bool {
+        self.hotkeys != self.hotkeys()
+    }
+
+    pub fn set_hotkeys(&mut self, claimed: Vec<Hotkey>, taken: Vec<Job>) {
+        (self.hotkeys, self.taken_hotkeys) = (claimed, taken);
     }
 
     pub fn meters(&self) -> Meters {
@@ -154,7 +162,7 @@ impl Mix {
 
     /// Records what others get to hear and plays it back.
     pub fn try_out(&mut self, mix: OutputSlot) {
-        let output = self.settings.devices.outputs[mix as usize].as_ref();
+        let output = self.settings.outputs[mix as usize].as_ref();
         let cable = output.and_then(|output| setup::other_end(output, &self.seen.list));
         if let Some(engine) = &mut self.engine {
             engine.try_out(mix, cable);
@@ -167,34 +175,53 @@ impl Mix {
         }
     }
 
-    /// Takes over what other programs do with the sound devices now.
-    pub fn see(&mut self, seen: Seen) {
+    /// Takes over what other programs do with the sound devices now, and the cables if
+    /// those were looked at too.
+    pub fn see(&mut self, seen: Seen, cables: Option<Cables>) {
         self.seen = seen;
+        self.cables = cables.or(self.cables);
+    }
+
+    /// Whether the cables can be different from what is known, now that there are these
+    /// devices. Looking at them takes longer than the rest.
+    pub fn is_unsure_about_cables(&self, devices: &DeviceList) -> bool {
+        let known = &self.seen.list;
+        (&known.recording, &known.playback) != (&devices.recording, &devices.playback)
+            || !self.cables.is_some_and(|cables| cables.are_ready(&self.settings))
     }
 
     pub fn set_news(&mut self, news: News) {
+        match &news {
+            // It tries again and again, and once is enough to know.
+            News::Failed { reason } if news != self.news => {
+                problems::note(format!("no news about updates: {reason}"));
+            }
+            _ => {}
+        }
         self.news = news;
-    }
-
-    pub fn guide(&self) -> Guide {
-        Guide::new(&self.settings, &self.seen)
     }
 
     pub fn best_default(&self, playback: bool) -> Option<DeviceRef> {
         best_default(&self.settings, &self.seen.list, playback)
     }
 
-    fn notice(&self) -> Option<Notice> {
-        let warnings = self.guide().warnings().into_iter();
+    fn notice(&self, guide: &Guide) -> Option<Notice> {
+        let warnings = guide.warnings().into_iter().filter(|_| self.settings.ready);
         let mut all = warnings.map(|warning| Notice { key: warning.key(), warning });
         all.find(|notice| !self.settings.ignored.contains(&notice.key))
     }
 
     fn now(&self) -> Now {
+        let other = self.other_mic();
+        let guide = Guide::new(&self.settings, &self.seen);
         Now {
             status: self.status(),
-            voicemod_lost: self.voicemod_lost(),
-            notice: self.notice(),
+            mic_lost: self.is_gone(self.settings.source),
+            has_spare_mic: self.settings.mics.get(other).is_some() && !self.is_gone(other),
+            devices: self.seen.list.clone(),
+            cables: self.cables,
+            notice: self.notice(&guide),
+            guide,
             update: self.news.clone(),
         }
     }
@@ -202,10 +229,13 @@ impl Mix {
     pub fn view(&mut self) -> View {
         let now = self.now();
         self.shown = Some(now.clone());
+        self.views += 1;
         View {
             version: update::VERSION,
+            number: self.views,
             changed: self.settings.changed(),
-            loops: setup::loops(&self.settings.devices),
+            removed: self.settings.removed().cloned(),
+            loops: setup::loops(&self.settings),
             settings: self.settings.clone(),
             taken_hotkeys: self.taken_hotkeys.clone(),
             now,
@@ -218,39 +248,105 @@ impl Mix {
             self.voicemod_checked = Instant::now();
             self.voicemod_open = is_running("voicemod");
         }
-        if self.unsaved && store::save(&self.file, &self.settings).is_ok() {
-            self.unsaved = false;
+        if self.unsaved {
+            self.save();
         }
-        self.shown.as_ref() != Some(&self.now())
+        let now = self.now();
+        let changed = self.shown.as_ref() != Some(&now);
+        if changed {
+            self.note_failures(&now.status);
+        }
+        changed
+    }
+
+    fn save(&mut self) {
+        match store::save(&self.file, &self.settings) {
+            Ok(()) => self.unsaved = false,
+            Err(e) => problems::note(format!("the settings couldn't be saved: {e}")),
+        }
     }
 
     /// Saves and lets go of all devices before the app closes.
     pub fn finish(&mut self) {
         if self.unsaved {
-            let _ = store::save(&self.file, &self.settings);
+            self.save();
         }
         self.engine = None;
+    }
+
+    /// For the report about a problem.
+    fn note_failures(&self, now: &Status) {
+        let before = self.shown.as_ref().map(|shown| shown.status.clone()).unwrap_or_default();
+        let sides = [
+            ("input", &before.inputs[..], &now.inputs[..]),
+            ("output", &before.outputs[..], &now.outputs[..]),
+        ];
+        for (side, before, now) in sides {
+            for (slot, (before, now)) in before.iter().zip(now).enumerate() {
+                match now {
+                    StreamStatus::Failed { reason } if before != now => {
+                        problems::note(format!("{side} {slot} doesn't work: {reason}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Everything that helps to find out what's wrong, as texts with titles.
+    pub fn report(&self) -> Vec<(&'static str, String)> {
+        let list = &self.seen.list;
+        let named = |ids: &[String]| {
+            let all = list.recording.iter().chain(&list.playback).filter(|d| ids.contains(&d.id));
+            let names: Vec<&str> = all.map(|d| d.name.as_str()).collect();
+            if names.is_empty() {
+                "nothing".into()
+            } else {
+                names.join(", ")
+            }
+        };
+        let device = |d: &DeviceInfo| format!("{}{}\n", d.name, if d.is_default { " (default)" } else { "" });
+        let app = |AppInfo { exe, plays_on, listens_to, .. }: &AppInfo| {
+            format!("{exe} plays on {} and listens to {}\n", named(plays_on), named(listens_to))
+        };
+        vec![
+            ("Playback devices", list.playback.iter().map(device).collect()),
+            ("Recording devices", list.recording.iter().map(device).collect()),
+            ("Apps with sound", list.apps.iter().map(app).collect()),
+            ("Cables", format!("{:#?}", self.cables)),
+            ("What works", format!("{:#?}", self.status())),
+            ("What other apps use", format!("{:#?}", Guide::new(&self.settings, &self.seen))),
+            ("Settings", self.settings.to_json()),
+        ]
     }
 
     fn status(&self) -> Status {
         self.engine.as_ref().map(Engine::status).unwrap_or_default()
     }
 
-    fn voicemod_lost(&self) -> bool {
-        self.settings.source == MicSource::Voicemod && self.voicemod_gone()
+    fn other_mic(&self) -> MicSource {
+        match self.settings.source {
+            MicSource::Main => MicSource::Backup,
+            MicSource::Backup => MicSource::Main,
+        }
     }
 
     /// Voicemod's microphone stays in Windows after Voicemod closes and only goes
     /// silent, so the app itself has to be checked too.
-    fn voicemod_gone(&self) -> bool {
-        let slot = InputSlot::Voicemod as usize;
-        let is_voicemod = match &self.settings.devices.inputs[slot] {
-            Input::None => return false,
-            Input::Recording(device) => device.name.to_lowercase().contains("voicemod"),
-            _ => false,
-        };
-        let broken =
-            matches!(self.status().inputs[slot], StreamStatus::Missing | StreamStatus::Failed { .. });
-        broken || (is_voicemod && !self.voicemod_open)
+    fn is_gone(&self, mic: MicSource) -> bool {
+        let Some(device) = self.settings.mics.get(mic) else { return false };
+        let status = &self.status().inputs[mic as usize];
+        let is_voicemod = device.name.to_lowercase().contains("voicemod");
+        matches!(status, StreamStatus::Missing | StreamStatus::Failed { .. })
+            || (is_voicemod && !self.voicemod_open)
+    }
+}
+
+/// Each cable goes to the output it's made for.
+fn use_cables(cables: &[Cable], mut apply: impl FnMut(Action)) {
+    for &cable in cables {
+        if let Some(ends) = find(cable) {
+            apply(Action::SetOutput { slot: cable.slot(), device: Some(ends.playback) });
+        }
     }
 }

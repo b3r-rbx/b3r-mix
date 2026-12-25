@@ -1,6 +1,8 @@
 pub mod cables;
+mod programs;
 mod volumes;
 
+pub use programs::installed;
 pub use volumes::{Session, Sessions};
 
 use super::{Failure, Run};
@@ -58,7 +60,7 @@ impl From<WasapiError> for Failure {
                 "Windows is blocking it. Allow desktop apps to use the microphone in Windows privacy settings.".into()
             }
             DEVICE_IN_USE => "Another app is using this device all by itself.".into(),
-            SERVICE_NOT_RUNNING => "The Windows sound service isn't running.".into(),
+            SERVICE_NOT_RUNNING => "The Windows sound service isn’t running.".into(),
             _ => error.to_string(),
         })
     }
@@ -237,7 +239,8 @@ fn read_devices() -> Result<DeviceList, WasapiError> {
                 let Some(process) = processes.iter().find(|p| p.pid == pid && pid != own) else { continue };
                 let known = apps.iter().position(|a| a.exe.eq_ignore_ascii_case(&process.exe));
                 let known = known.unwrap_or_else(|| {
-                    apps.push(AppInfo { exe: process.exe.clone(), ..AppInfo::default() });
+                    let name = programs::app_name(pid).unwrap_or_default();
+                    apps.push(AppInfo { exe: process.exe.clone(), name, ..AppInfo::default() });
                     apps.len() - 1
                 });
                 let app = &mut apps[known];

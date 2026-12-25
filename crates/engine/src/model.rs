@@ -1,19 +1,24 @@
-//! Everything the person can change, and the rules for changing it.
+//! What the person can change, and the rules for changing it.
+
+mod older;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-pub const CHANNELS: usize = 5;
+/// The most channels there can be, the mic included.
+pub const CHANNELS: usize = 16;
+/// One more than there are channels, because the mic can have two.
+pub const INPUTS: usize = CHANNELS + 1;
 pub const MIXES: usize = 3;
 /// One more than there are mixes, because of [`REPLAY`].
 pub const OUTPUTS: usize = 4;
-/// One more than there are channels, because the mic has two.
-pub const INPUTS: usize = 6;
 
+/// The channel that is always there.
 pub const MIC: usize = 0;
+/// The ones that the first start suggests. They had the same numbers before version 1.0,
+/// when nobody could add any.
 pub const GAME: usize = 1;
-pub const DISCORD: usize = 2;
+pub const CHAT: usize = 2;
 pub const MUSIC: usize = 3;
 pub const BROWSER: usize = 4;
 
@@ -29,26 +34,44 @@ pub const REPLAY: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cell {
     pub on: bool,
+    /// How loud, from 0 to 100.
     pub vol: u8,
 }
 
-/// `mix[channel][output]`
-pub type Mix = [[Cell; MIXES]; CHANNELS];
+/// One sound in every mix.
+pub type Row = [Cell; MIXES];
+/// Every sound in every mix, by the number of the channel.
+pub type Mix = BTreeMap<usize, Row>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PresetId {
-    Gaming,
-    Streaming,
-    Brb,
+pub(crate) const fn row(headphones: i8, stream: i8, voice: i8) -> Row {
+    /// Below zero it's off, and this loud once it's switched on.
+    const fn cell(volume: i8) -> Cell {
+        Cell { on: volume > 0, vol: volume.unsigned_abs() }
+    }
+    [cell(headphones), cell(stream), cell(voice)]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MicSource {
-    Voicemod,
-    Backup,
+/// A new channel is only for you until the person wants others to hear it.
+const NEW: Row = row(80, -60, -40);
+
+/// A sound with volumes of its own. The mic isn't one of these, because it's always there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    /// Its place in the mixer, from 1 on. It never changes.
+    pub id: usize,
+    pub name: String,
+    pub from: Input,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub id: u32,
+    pub name: String,
+    pub mix: Mix,
+}
+
+const LONGEST_CHANNEL_NAME: usize = 14;
+const LONGEST_PRESET_NAME: usize = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Noise {
@@ -88,6 +111,7 @@ pub struct Equalizer {
     pub treble_db: i8,
 }
 
+/// The voice effects.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cleanup {
@@ -126,146 +150,72 @@ impl Cleanup {
     }
 }
 
-/// Voicemod and the real mic need different cleanup, so each has its own.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CleanupPair {
-    pub voicemod: Cleanup,
-    pub backup: Cleanup,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MicSource {
+    #[default]
+    Main,
+    Backup,
 }
 
-impl CleanupPair {
-    pub fn get(&self, source: MicSource) -> &Cleanup {
-        match source {
-            MicSource::Voicemod => &self.voicemod,
+/// One of something for each mic.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mics<T: Default> {
+    pub main: T,
+    pub backup: T,
+}
+
+impl<T: Default> Mics<T> {
+    pub fn get(&self, mic: MicSource) -> &T {
+        match mic {
+            MicSource::Main => &self.main,
             MicSource::Backup => &self.backup,
         }
     }
 
-    fn get_mut(&mut self, source: MicSource) -> &mut Cleanup {
-        match source {
-            MicSource::Voicemod => &mut self.voicemod,
+    fn get_mut(&mut self, mic: MicSource) -> &mut T {
+        match mic {
+            MicSource::Main => &mut self.main,
             MicSource::Backup => &mut self.backup,
         }
     }
-}
 
-/// What a preset remembers.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Scene {
-    pub mix: Mix,
-    pub clean: CleanupPair,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Presets {
-    pub gaming: Scene,
-    pub streaming: Scene,
-    pub brb: Scene,
-}
-
-impl Presets {
-    pub fn get(&self, id: PresetId) -> &Scene {
-        match id {
-            PresetId::Gaming => &self.gaming,
-            PresetId::Streaming => &self.streaming,
-            PresetId::Brb => &self.brb,
-        }
-    }
-
-    fn get_mut(&mut self, id: PresetId) -> &mut Scene {
-        match id {
-            PresetId::Gaming => &mut self.gaming,
-            PresetId::Streaming => &mut self.streaming,
-            PresetId::Brb => &mut self.brb,
-        }
+    fn swap(&mut self) {
+        std::mem::swap(&mut self.main, &mut self.backup);
     }
 }
 
-impl Default for Presets {
-    fn default() -> Self {
-        const fn c(on: bool, vol: u8) -> Cell {
-            Cell { on, vol }
-        }
-        const ON: bool = true;
-        const OFF: bool = false;
-        let clean = CleanupPair {
-            voicemod: Cleanup::OFF,
-            backup: Cleanup { noise: Noise { on: true, ..Cleanup::OFF.noise }, ..Cleanup::OFF },
-        };
-        let scene = |mix| Scene { mix, clean };
-        Self {
-            gaming: scene([
-                [c(OFF, 50), c(OFF, 90), c(ON, 90)],
-                [c(ON, 80), c(OFF, 60), c(OFF, 40)],
-                [c(ON, 75), c(OFF, 60), c(OFF, 50)],
-                [c(ON, 40), c(OFF, 25), c(OFF, 20)],
-                [c(ON, 80), c(OFF, 60), c(OFF, 40)],
-            ]),
-            streaming: scene([
-                [c(OFF, 50), c(ON, 90), c(ON, 90)],
-                [c(ON, 80), c(ON, 60), c(OFF, 40)],
-                [c(ON, 75), c(ON, 60), c(OFF, 50)],
-                [c(ON, 45), c(ON, 25), c(OFF, 20)],
-                [c(ON, 80), c(ON, 60), c(OFF, 40)],
-            ]),
-            brb: scene([
-                [c(OFF, 50), c(OFF, 90), c(OFF, 90)],
-                [c(ON, 50), c(OFF, 60), c(OFF, 40)],
-                [c(ON, 75), c(OFF, 60), c(OFF, 50)],
-                [c(ON, 45), c(ON, 70), c(OFF, 20)],
-                [c(ON, 50), c(OFF, 60), c(OFF, 40)],
-            ]),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Lowers other sounds while you talk.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Duck {
     pub on: bool,
-    /// Percent of the music's normal volume.
+    /// Percent of the normal volume.
     pub to: u8,
+    /// The channels that get lower.
+    pub channels: BTreeSet<usize>,
 }
 
+/// What a shortcut does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HotkeyId {
+#[serde(tag = "does", rename_all = "lowercase")]
+pub enum Job {
+    Mute {
+        channel: usize,
+    },
+    /// Goes from one mic to the other.
     Mic,
-    Discord,
-    Backup,
+    Preset {
+        id: u32,
+    },
 }
 
-/// Shortcuts in the form `Ctrl+Alt+KeyM`. Empty means none.
+/// Keys have the form `Ctrl+Alt+KeyV`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hotkeys {
-    pub mic: String,
-    pub discord: String,
-    pub backup: String,
-}
-
-impl Hotkeys {
-    pub const IDS: [HotkeyId; 3] = [HotkeyId::Mic, HotkeyId::Discord, HotkeyId::Backup];
-
-    pub fn get(&self, id: HotkeyId) -> &str {
-        match id {
-            HotkeyId::Mic => &self.mic,
-            HotkeyId::Discord => &self.discord,
-            HotkeyId::Backup => &self.backup,
-        }
-    }
-
-    fn get_mut(&mut self, id: HotkeyId) -> &mut String {
-        match id {
-            HotkeyId::Mic => &mut self.mic,
-            HotkeyId::Discord => &mut self.discord,
-            HotkeyId::Backup => &mut self.backup,
-        }
-    }
-}
-
-impl Default for Hotkeys {
-    fn default() -> Self {
-        Self { mic: "Ctrl+Alt+KeyV".into(), discord: "Ctrl+Alt+KeyD".into(), backup: "Ctrl+Alt+KeyB".into() }
-    }
+pub struct Hotkey {
+    #[serde(flatten)]
+    pub job: Job,
+    pub keys: String,
 }
 
 /// A sound device. The name finds it again if Windows gives it a new id, which
@@ -287,33 +237,27 @@ pub enum Input {
     /// Whatever plays on a playback device.
     Playback(DeviceRef),
     /// One app and everything it starts, such as `Discord.exe`.
-    App { exe: String },
+    App {
+        exe: String,
+        /// What people call it, if that's known.
+        #[serde(default)]
+        name: String,
+    },
     /// Every web browser that isn't chosen for another channel.
     Browsers,
     /// Every app that isn't chosen for another channel.
     Others,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum InputSlot {
-    Voicemod,
-    Backup,
-    Game,
-    Discord,
-    Music,
-    Browser,
-}
+impl Input {
+    pub fn app(exe: &str, name: &str) -> Self {
+        Input::App { exe: exe.into(), name: name.into() }
+    }
 
-impl InputSlot {
-    pub const ALL: [InputSlot; INPUTS] = [
-        InputSlot::Voicemod,
-        InputSlot::Backup,
-        InputSlot::Game,
-        InputSlot::Discord,
-        InputSlot::Music,
-        InputSlot::Browser,
-    ];
+    /// Whether it plays straight to the headphones, so that b3r Mix only sets its volume.
+    pub fn plays_itself(&self) -> bool {
+        matches!(self, Input::App { .. } | Input::Browsers | Input::Others)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -330,44 +274,139 @@ impl OutputSlot {
         [OutputSlot::Headphones, OutputSlot::Stream, OutputSlot::Voice, OutputSlot::Replay];
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What the person uses b3r Mix for, by the output it takes. What they don't need stays
+/// out of sight. You always hear a mix of your own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Devices {
-    /// In the order of [`InputSlot::ALL`].
-    pub inputs: [Input; INPUTS],
-    /// In the order of [`OutputSlot::ALL`].
-    pub outputs: [Option<DeviceRef>; OUTPUTS],
+pub struct Uses {
+    pub stream: bool,
+    pub voice: bool,
+    pub replay: bool,
+}
+
+impl Default for Uses {
+    fn default() -> Self {
+        Self { stream: true, voice: true, replay: true }
+    }
+}
+
+impl Uses {
+    pub fn has(&self, output: usize) -> bool {
+        match output {
+            STREAM => self.stream,
+            VOICE => self.voice,
+            REPLAY => self.replay,
+            _ => true,
+        }
+    }
+}
+
+/// A channel that was just removed, with everything it takes to bring it back.
+#[derive(Clone, Debug, PartialEq)]
+struct Removed {
+    channel: Channel,
+    place: usize,
+    live: Row,
+    presets: BTreeMap<u32, Row>,
+    muted: bool,
+    ducked: bool,
+    hotkeys: Vec<Hotkey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub preset: PresetId,
-    pub presets: Presets,
-    /// What is in use now, which can differ from the saved preset.
-    pub live: Scene,
-    pub muted: [bool; CHANNELS],
+    /// Whether the person went through the setup, or skipped it. Until then b3r Mix leaves
+    /// all apps alone.
+    pub ready: bool,
+    pub uses: Uses,
+    pub mics: Mics<Option<DeviceRef>>,
     pub source: MicSource,
+    pub effects: Mics<Cleanup>,
+    pub channels: Vec<Channel>,
+    /// There's always at least one.
+    pub presets: Vec<Preset>,
+    pub preset: u32,
+    /// What is in use now, which can differ from the saved preset.
+    pub live: Mix,
+    pub muted: BTreeSet<usize>,
     pub duck: Duck,
-    pub hotkeys: Hotkeys,
-    pub devices: Devices,
+    pub hotkeys: Vec<Hotkey>,
+    /// In the order of [`OutputSlot::ALL`].
+    pub outputs: [Option<DeviceRef>; OUTPUTS],
     /// Warnings the person doesn't want to see, by [`crate::guide::Warning::key`].
     pub ignored: BTreeSet<String>,
+    #[serde(skip)]
+    removed: Option<Removed>,
 }
+
+const STREAMING: u32 = 2;
 
 impl Default for Settings {
     fn default() -> Self {
-        let presets = Presets::default();
+        let channel = |id, name: &str, from| Channel { id, name: name.into(), from };
+        let preset = |id, name: &str, rows: [Row; 5]| Preset {
+            id,
+            name: name.into(),
+            mix: rows.into_iter().enumerate().collect(),
+        };
+        // The mic, the game, voice chat, music and the browser.
+        let streaming =
+            [row(-50, 90, 90), row(80, 60, -40), row(75, 60, -50), row(45, 25, -20), row(80, 60, -40)];
+        let presets = vec![
+            preset(
+                1,
+                "Gaming",
+                [
+                    row(-50, -90, 90),
+                    row(80, -60, -40),
+                    row(75, -60, -50),
+                    row(40, -25, -20),
+                    row(80, -60, -40),
+                ],
+            ),
+            preset(STREAMING, "Streaming", streaming),
+            preset(
+                3,
+                "Be Right Back",
+                [
+                    row(-50, -90, -90),
+                    row(50, -60, -40),
+                    row(75, -60, -50),
+                    row(45, 70, -20),
+                    row(50, -60, -40),
+                ],
+            ),
+        ];
+        let hotkey = |job, keys: &str| Hotkey { job, keys: keys.into() };
         Self {
-            preset: PresetId::Streaming,
-            live: presets.streaming,
+            ready: false,
+            uses: Uses::default(),
+            mics: Mics::default(),
+            source: MicSource::Main,
+            effects: Mics {
+                main: Cleanup::OFF,
+                backup: Cleanup { noise: Noise { on: true, ..Cleanup::OFF.noise }, ..Cleanup::OFF },
+            },
+            channels: vec![
+                channel(GAME, "Game", Input::Others),
+                channel(CHAT, "Chat", Input::app("Discord.exe", "Discord")),
+                channel(MUSIC, "Music", Input::app("Spotify.exe", "Spotify")),
+                channel(BROWSER, "Browser", Input::Browsers),
+            ],
             presets,
-            muted: [false; CHANNELS],
-            source: MicSource::Voicemod,
-            duck: Duck { on: true, to: 35 },
-            hotkeys: Hotkeys::default(),
-            devices: Devices::default(),
+            preset: STREAMING,
+            live: streaming.into_iter().enumerate().collect(),
+            muted: BTreeSet::new(),
+            duck: Duck { on: true, to: 35, channels: [MUSIC].into() },
+            hotkeys: vec![
+                hotkey(Job::Mute { channel: MIC }, "Ctrl+Alt+KeyV"),
+                hotkey(Job::Mute { channel: CHAT }, "Ctrl+Alt+KeyD"),
+                hotkey(Job::Mic, "Ctrl+Alt+KeyB"),
+            ],
+            outputs: Default::default(),
             ignored: BTreeSet::new(),
+            removed: None,
         }
     }
 }
@@ -376,137 +415,402 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
-    PickPreset { id: PresetId },
+    PickPreset {
+        id: u32,
+    },
     SavePreset,
     UndoChanges,
-    SetCell { channel: usize, output: usize, cell: Cell },
-    ToggleMute { channel: usize },
-    SetSource { source: MicSource },
-    SetCleanup { source: MicSource, cleanup: Cleanup },
-    SetDuck { duck: Duck },
-    SetHotkey { id: HotkeyId, keys: String },
-    SetInput { slot: InputSlot, input: Input },
-    SetOutput { slot: OutputSlot, device: Option<DeviceRef> },
-    IgnoreWarning { key: String },
+    /// Saves what is in use now as a new one.
+    AddPreset {
+        name: String,
+    },
+    RenamePreset {
+        id: u32,
+        name: String,
+    },
+    RemovePreset {
+        id: u32,
+    },
+
+    SetCell {
+        channel: usize,
+        output: usize,
+        cell: Cell,
+    },
+    ToggleMute {
+        channel: usize,
+    },
+    AddChannel {
+        name: String,
+        from: Input,
+        /// The usual channel that it takes after, if there is one.
+        #[serde(default)]
+        like: Option<usize>,
+    },
+    RenameChannel {
+        id: usize,
+        name: String,
+    },
+    SetFrom {
+        id: usize,
+        from: Input,
+    },
+    RemoveChannel {
+        id: usize,
+    },
+    BringBack,
+    /// Closes the offer to bring a channel back.
+    LetGo,
+
+    SetMic {
+        mic: MicSource,
+        device: Option<DeviceRef>,
+    },
+    UseMic {
+        mic: MicSource,
+    },
+    SetEffects {
+        mic: MicSource,
+        effects: Cleanup,
+    },
+    SetDuck {
+        duck: Duck,
+    },
+
+    SetOutput {
+        slot: OutputSlot,
+        device: Option<DeviceRef>,
+    },
+    SetUse {
+        slot: OutputSlot,
+        on: bool,
+    },
+    /// Empty keys take the shortcut away.
+    SetHotkey {
+        job: Job,
+        keys: String,
+    },
+    IgnoreWarning {
+        key: String,
+    },
+    FinishSetup,
 }
 
 impl Settings {
     pub fn apply(&mut self, action: Action) {
         match action {
             Action::PickPreset { id } => {
-                self.preset = id;
-                self.live = *self.presets.get(id);
+                if let Some(preset) = self.presets.iter().find(|p| p.id == id) {
+                    self.live = preset.mix.clone();
+                    self.preset = id;
+                }
             }
-            Action::SavePreset => *self.presets.get_mut(self.preset) = self.live,
-            Action::UndoChanges => self.live = *self.presets.get(self.preset),
+            Action::SavePreset => {
+                let live = self.live.clone();
+                self.saved_mut().mix = live;
+            }
+            Action::UndoChanges => self.live = self.saved().mix.clone(),
+            Action::AddPreset { name } => {
+                let id = self.presets.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+                self.presets.push(Preset {
+                    id,
+                    name: shortened(&name, LONGEST_PRESET_NAME),
+                    mix: self.live.clone(),
+                });
+                self.preset = id;
+            }
+            Action::RenamePreset { id, name } => {
+                if let Some(preset) = self.presets.iter_mut().find(|p| p.id == id) {
+                    preset.name = shortened(&name, LONGEST_PRESET_NAME);
+                }
+            }
+            Action::RemovePreset { id } => {
+                if self.presets.len() > 1 {
+                    self.presets.retain(|p| p.id != id);
+                    self.hotkeys.retain(|h| h.job != Job::Preset { id });
+                    if self.preset == id {
+                        self.apply(Action::PickPreset { id: self.presets[0].id });
+                    }
+                }
+            }
+
             Action::SetCell { channel, output, cell } => {
-                if let Some(target) = self.live.mix.get_mut(channel).and_then(|r| r.get_mut(output)) {
+                if let Some(target) = self.live.get_mut(&channel).and_then(|row| row.get_mut(output)) {
                     *target = Cell { on: cell.on, vol: cell.vol.min(100) };
                 }
             }
             Action::ToggleMute { channel } => {
-                if let Some(muted) = self.muted.get_mut(channel) {
-                    *muted = !*muted;
+                if self.has(channel) && !self.muted.remove(&channel) {
+                    self.muted.insert(channel);
                 }
             }
-            Action::SetSource { source } => self.source = source,
-            Action::SetCleanup { source, cleanup } => {
-                *self.live.clean.get_mut(source) = cleanup.limited();
+            Action::AddChannel { name, from, like } => self.add_channel(&name, from, like),
+            Action::RenameChannel { id, name } => {
+                if let Some(channel) = self.channels.iter_mut().find(|c| c.id == id) {
+                    channel.name = shortened(&name, LONGEST_CHANNEL_NAME);
+                }
             }
+            Action::SetFrom { id, from } => {
+                if let Some(channel) = self.channels.iter_mut().find(|c| c.id == id) {
+                    channel.from = from;
+                }
+            }
+            Action::RemoveChannel { id } => self.remove_channel(id),
+            Action::BringBack => self.bring_back(),
+            Action::LetGo => self.removed = None,
+
+            Action::SetMic { mic, device } => self.set_mic(mic, device),
+            Action::UseMic { mic } => {
+                if mic == MicSource::Main || self.mics.backup.is_some() {
+                    self.source = mic;
+                }
+            }
+            Action::SetEffects { mic, effects } => *self.effects.get_mut(mic) = effects.limited(),
             Action::SetDuck { duck } => {
-                self.duck = Duck { on: duck.on, to: duck.to.min(100) };
+                let mut channels = duck.channels;
+                channels.retain(|id| *id != MIC && self.has(*id));
+                self.duck = Duck { on: duck.on, to: duck.to.min(100), channels };
             }
-            Action::SetHotkey { id, keys } => {
-                // One shortcut can only do one thing, so the newest use wins.
-                for other in Hotkeys::IDS {
-                    if self.hotkeys.get(other) == keys {
-                        self.hotkeys.get_mut(other).clear();
+
+            Action::SetOutput { slot, device } => self.outputs[slot as usize] = device,
+            Action::SetUse { slot, on } => match slot {
+                OutputSlot::Headphones => {}
+                OutputSlot::Stream => self.uses.stream = on,
+                OutputSlot::Voice => self.uses.voice = on,
+                OutputSlot::Replay => self.uses.replay = on,
+            },
+            Action::SetHotkey { job, keys } => {
+                let known = self.hotkeys.iter().position(|h| h.job == job);
+                match known {
+                    Some(n) if keys.is_empty() => drop(self.hotkeys.remove(n)),
+                    Some(n) => self.hotkeys[n].keys = keys,
+                    None if !keys.is_empty() && self.can_do(job) => {
+                        self.hotkeys.push(Hotkey { job, keys });
                     }
+                    None => {}
                 }
-                *self.hotkeys.get_mut(id) = keys;
             }
-            Action::SetInput { slot, input } => self.devices.inputs[slot as usize] = input,
-            Action::SetOutput { slot, device } => self.devices.outputs[slot as usize] = device,
             Action::IgnoreWarning { key } => {
                 self.ignored.insert(key);
+            }
+            Action::FinishSetup => {
+                self.ready = true;
+                self.removed = None;
             }
         }
     }
 
-    /// How loud a sound is in an output. `None` if it isn't in there at all.
-    pub fn volume(&self, channel: usize, output: usize) -> Option<u8> {
-        let cell = match (channel, output) {
-            (MIC, REPLAY) => self.live.mix[MIC][VOICE],
-            (_, REPLAY) => return None,
-            _ => self.live.mix[channel][output],
+    fn add_channel(&mut self, name: &str, from: Input, like: Option<usize>) {
+        let Some(id) = (1..CHANNELS).find(|id| !self.has(*id)) else { return };
+        let usual = Settings::default();
+        // Later on, a new one is something of its own.
+        let like = like.filter(|_| !self.ready);
+        let row = |preset: u32| {
+            let preset = usual.presets.iter().find(|p| p.id == preset);
+            like.zip(preset).and_then(|(like, preset)| preset.mix.get(&like).copied()).unwrap_or(NEW)
         };
-        (cell.on && !self.muted[channel]).then_some(cell.vol)
+        self.live.insert(id, row(self.preset));
+        for preset in &mut self.presets {
+            preset.mix.insert(id, row(preset.id));
+        }
+        if like.is_some_and(|like| usual.duck.channels.contains(&like)) {
+            self.duck.channels.insert(id);
+        }
+        let shortcut =
+            usual.hotkeys.iter().find(|h| Some(h.job) == like.map(|channel| Job::Mute { channel }));
+        if let Some(Hotkey { keys, .. }) =
+            shortcut.filter(|new| self.hotkeys.iter().all(|h| h.keys != new.keys))
+        {
+            self.hotkeys.push(Hotkey { job: Job::Mute { channel: id }, keys: keys.clone() });
+        }
+        self.channels.push(Channel { id, name: shortened(name, LONGEST_CHANNEL_NAME), from });
+        // It could have the number that the last one had.
+        self.removed = None;
     }
 
-    /// Apps play straight to the headphones, and b3r Mix only sets their volume.
-    pub fn plays_itself(&self, channel: usize) -> bool {
-        let slot = match channel {
-            GAME => InputSlot::Game,
-            DISCORD => InputSlot::Discord,
-            MUSIC => InputSlot::Music,
-            BROWSER => InputSlot::Browser,
-            _ => return false,
+    fn remove_channel(&mut self, id: usize) {
+        let Some(place) = self.channels.iter().position(|c| c.id == id) else { return };
+        let is_its = |h: &Hotkey| h.job == Job::Mute { channel: id };
+        self.removed = Some(Removed {
+            channel: self.channels.remove(place),
+            place,
+            live: self.live.remove(&id).unwrap_or(NEW),
+            presets: self.presets.iter_mut().filter_map(|p| Some((p.id, p.mix.remove(&id)?))).collect(),
+            muted: self.muted.remove(&id),
+            ducked: self.duck.channels.remove(&id),
+            hotkeys: self.hotkeys.iter().filter(|h| is_its(h)).cloned().collect(),
+        });
+        self.hotkeys.retain(|h| !is_its(h));
+    }
+
+    fn bring_back(&mut self) {
+        let Some(removed) = self.removed.take() else { return };
+        let id = removed.channel.id;
+        self.channels.insert(removed.place.min(self.channels.len()), removed.channel);
+        self.live.insert(id, removed.live);
+        for preset in &mut self.presets {
+            // A preset that was made since then has no other volumes for it.
+            preset.mix.insert(id, removed.presets.get(&preset.id).copied().unwrap_or(removed.live));
+        }
+        if removed.muted {
+            self.muted.insert(id);
+        }
+        if removed.ducked {
+            self.duck.channels.insert(id);
+        }
+        self.hotkeys.extend(removed.hotkeys);
+    }
+
+    /// The same device can't be both mics, so they trade places when it would. The effects
+    /// were made for the device, so they go along.
+    fn set_mic(&mut self, mic: MicSource, device: Option<DeviceRef>) {
+        let other = match mic {
+            MicSource::Main => MicSource::Backup,
+            MicSource::Backup => MicSource::Main,
         };
-        matches!(self.devices.inputs[slot as usize], Input::App { .. } | Input::Browsers | Input::Others)
+        if device.is_some() && self.mics.get(other) == &device {
+            self.mics.swap();
+            self.effects.swap();
+        }
+        *self.mics.get_mut(mic) = device;
+        if self.mics.backup.is_none() {
+            self.source = MicSource::Main;
+        }
+    }
+
+    pub fn has(&self, channel: usize) -> bool {
+        channel == MIC || self.channel(channel).is_some()
+    }
+
+    pub fn channel(&self, id: usize) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    /// The channel that was just removed, for as long as it can be brought back.
+    pub fn removed(&self) -> Option<&Channel> {
+        self.removed.as_ref().map(|removed| &removed.channel)
+    }
+
+    /// The preset in use, the way it was saved.
+    pub fn saved(&self) -> &Preset {
+        self.presets.iter().find(|p| p.id == self.preset).unwrap_or(&self.presets[0])
+    }
+
+    fn saved_mut(&mut self) -> &mut Preset {
+        let place = self.presets.iter().position(|p| p.id == self.preset).unwrap_or(0);
+        &mut self.presets[place]
     }
 
     /// Whether anything differs from the saved preset.
     pub fn changed(&self) -> bool {
-        self.live != *self.presets.get(self.preset)
+        self.live != self.saved().mix
+    }
+
+    /// Whether a shortcut has something to do at the moment.
+    pub fn can_do(&self, job: Job) -> bool {
+        match job {
+            Job::Mute { channel } => self.has(channel),
+            Job::Mic => self.mics.backup.is_some(),
+            Job::Preset { id } => self.presets.iter().any(|p| p.id == id),
+        }
+    }
+
+    /// Where the sound comes from: both mics, and then every channel by its number.
+    pub fn inputs(&self) -> [Input; INPUTS] {
+        let mut inputs: [Input; INPUTS] = Default::default();
+        for (input, mic) in inputs.iter_mut().zip([&self.mics.main, &self.mics.backup]) {
+            *input = mic.clone().map_or(Input::None, Input::Recording);
+        }
+        for channel in self.channels.iter().filter(|_| self.ready) {
+            inputs[channel.id + 1] = channel.from.clone();
+        }
+        inputs
+    }
+
+    /// The devices to play on. What isn't needed goes nowhere.
+    pub fn outputs(&self) -> [Option<DeviceRef>; OUTPUTS] {
+        std::array::from_fn(|output| self.outputs[output].clone().filter(|_| self.uses.has(output)))
+    }
+
+    /// How loud a sound is in an output. `None` if it isn't in there at all.
+    pub fn volume(&self, channel: usize, output: usize) -> Option<u8> {
+        if !self.uses.has(output) || self.muted.contains(&channel) {
+            return None;
+        }
+        let mix = match (channel, output) {
+            // Then nobody can see how loud friends would hear you.
+            (MIC, REPLAY) if !self.uses.voice => return Some(100),
+            (MIC, REPLAY) => VOICE,
+            (_, REPLAY) => return None,
+            _ => output,
+        };
+        let cell = self.live.get(&channel)?[mix];
+        cell.on.then_some(cell.vol)
+    }
+
+    /// Whether b3r Mix only sets how loud this channel is in the headphones.
+    pub fn plays_itself(&self, channel: usize) -> bool {
+        self.channel(channel).is_some_and(|c| c.from.plays_itself())
     }
 
     /// Reads saved settings. Anything unreadable gives an error, never a crash.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        let mut saved = serde_json::from_str(text)?;
-        add_browser(&mut saved);
-        add_replay(&mut saved);
-        serde_json::from_value(saved)
+        let saved = older::bring_up_to_date(serde_json::from_str(text)?);
+        serde_json::from_value::<Self>(saved).map(Self::tidied)
+    }
+
+    /// Whether these settings are from a version before 1.0.
+    pub fn is_older(text: &str) -> bool {
+        serde_json::from_str(text).is_ok_and(|saved| older::is_older(&saved))
     }
 
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("settings always serialize")
     }
-}
 
-/// Up to version 0.2 browsers were part of the game channel. Now that they have their own,
-/// they go on sounding the way they did.
-fn add_browser(saved: &mut Value) {
-    let like_game = |rows: Option<&mut Value>| {
-        if let Some(Value::Array(rows)) = rows {
-            if rows.len() == BROWSER {
-                rows.push(rows[GAME].clone());
+    /// Whatever the file says, everything here fits together after.
+    fn tidied(mut self) -> Self {
+        let mut ids = BTreeSet::new();
+        self.channels.retain(|c| (1..CHANNELS).contains(&c.id) && ids.insert(c.id));
+        ids.insert(MIC);
+        let mut known = BTreeSet::new();
+        self.presets.retain(|p| known.insert(p.id));
+        if self.presets.is_empty() {
+            self.presets.push(Preset { id: 1, name: "My mix".into(), mix: self.live.clone() });
+        }
+        if !known.contains(&self.preset) {
+            self.preset = self.presets[0].id;
+        }
+        for mix in self.presets.iter_mut().map(|p| &mut p.mix).chain([&mut self.live]) {
+            mix.retain(|id, _| ids.contains(id));
+            for id in &ids {
+                mix.entry(*id).or_insert(NEW);
             }
         }
-    };
-    for scene in ["/live", "/presets/gaming", "/presets/streaming", "/presets/brb"] {
-        like_game(saved.pointer_mut(&format!("{scene}/mix")));
-    }
-    like_game(saved.pointer_mut("/muted"));
-    if let Some(Value::Array(inputs)) = saved.pointer_mut("/devices/inputs") {
-        if inputs.len() == InputSlot::Browser as usize {
-            let heard = inputs[InputSlot::Game as usize]["kind"] == "others";
-            inputs.push(json!({ "kind": if heard { "browsers" } else { "none" } }));
+        self.muted.retain(|id| ids.contains(id));
+        self.duck.channels.retain(|id| *id != MIC && ids.contains(id));
+        if self.mics.backup.is_none() {
+            self.source = MicSource::Main;
         }
+        let is_known = |h: &Hotkey| match h.job {
+            Job::Mute { channel } => ids.contains(&channel),
+            Job::Preset { id } => known.contains(&id),
+            Job::Mic => true,
+        };
+        self.hotkeys.retain(is_known);
+        self
     }
 }
 
-/// Version 0.4 brought the cable for replays, so older decisions to ignore a warning about
-/// them no longer fit. It also stopped using the shortcut that NVIDIA has for its own mic.
-fn add_replay(saved: &mut Value) {
-    match saved.pointer_mut("/devices/outputs") {
-        Some(Value::Array(outputs)) if outputs.len() == REPLAY => outputs.push(Value::Null),
-        _ => return,
-    }
-    if let Some(Value::Array(ignored)) = saved.get_mut("ignored") {
-        ignored.retain(|key| !key.as_str().is_some_and(|key| key.contains("nvidia")));
-    }
-    if let Some(mic) = saved.pointer_mut("/hotkeys/mic").filter(|mic| *mic == "Ctrl+Alt+KeyM") {
-        *mic = json!(Hotkeys::default().mic);
+fn shortened(name: &str, longest: usize) -> String {
+    name.chars().take(longest).collect()
+}
+
+/// Apps are known by their file alone.
+pub fn same_source(a: &Input, b: &Input) -> bool {
+    match (a, b) {
+        (Input::App { exe: a, .. }, Input::App { exe: b, .. }) => a.eq_ignore_ascii_case(b),
+        _ => a == b,
     }
 }
 
@@ -514,9 +818,18 @@ fn add_replay(saved: &mut Value) {
 mod tests {
     use super::*;
 
+    fn device(name: &str) -> DeviceRef {
+        DeviceRef { id: format!("id of {name}"), name: name.into() }
+    }
+
+    /// After the first setup.
+    fn settings() -> Settings {
+        Settings { ready: true, ..Settings::default() }
+    }
+
     #[test]
     fn presets_can_be_changed_saved_and_undone() {
-        let mut s = Settings::default();
+        let mut s = settings();
         let louder = Cell { on: true, vol: 70 };
         assert!(!s.changed());
 
@@ -527,95 +840,198 @@ mod tests {
 
         s.apply(Action::SetCell { channel: MUSIC, output: STREAM, cell: louder });
         s.apply(Action::SavePreset);
-        s.apply(Action::PickPreset { id: PresetId::Gaming });
-        assert!(!s.live.mix[MUSIC][STREAM].on);
-        s.apply(Action::PickPreset { id: PresetId::Streaming });
-        assert_eq!(s.live.mix[MUSIC][STREAM], louder);
+        s.apply(Action::PickPreset { id: 1 });
+        assert!(!s.live[&MUSIC][STREAM].on);
+        s.apply(Action::PickPreset { id: STREAMING });
+        assert_eq!(s.live[&MUSIC][STREAM], louder);
     }
 
     #[test]
-    fn cleanup_is_kept_apart_for_each_mic_and_saved_with_the_preset() {
-        let mut s = Settings::default();
-        let mut cleanup = s.live.clean.voicemod;
-        cleanup.gate = Gate { on: true, threshold_db: -30, release_ms: 5000 };
-        s.apply(Action::SetCleanup { source: MicSource::Voicemod, cleanup });
+    fn presets_can_be_added_named_and_deleted_down_to_the_last() {
+        let mut s = settings();
+        s.apply(Action::SetCell { channel: GAME, output: STREAM, cell: Cell { on: false, vol: 1 } });
+        s.apply(Action::AddPreset { name: "Horror games with friends".into() });
+        assert_eq!((s.preset, s.saved().name.as_str(), s.changed()), (4, "Horror games with ", false));
+        s.apply(Action::RenamePreset { id: 4, name: "Horror".into() });
+        s.apply(Action::SetHotkey { job: Job::Preset { id: 4 }, keys: "Ctrl+Alt+KeyH".into() });
+        assert!(s.can_do(Job::Preset { id: 4 }));
 
-        assert!(s.changed());
-        assert_eq!(s.live.clean.voicemod.gate.release_ms, 1000, "kept within range");
-        assert!(!s.live.clean.backup.gate.on);
+        for id in [4, 1, 3, STREAMING] {
+            s.apply(Action::RemovePreset { id });
+        }
+        assert_eq!(s.presets.len(), 1);
+        assert_eq!((s.preset, s.saved().id), (STREAMING, STREAMING));
+        assert!(!s.hotkeys.iter().any(|h| h.job == Job::Preset { id: 4 }));
     }
 
     #[test]
-    fn a_shortcut_moves_instead_of_doing_two_things() {
+    fn a_new_channel_is_only_for_you() {
+        let mut s = settings();
+        let game = Input::app("valorant.exe", "VALORANT");
+        let name = "A name that is too long".into();
+        s.apply(Action::AddChannel { name, from: game.clone(), like: Some(MUSIC) });
+        let new = s.channel(5).unwrap().clone();
+        assert_eq!((new.name.as_str(), &new.from), ("A name that is", &game));
+        assert!(!s.changed(), "every preset has it now");
+        assert_eq!(s.volume(5, HEADPHONES), Some(80));
+        assert_eq!((s.volume(5, STREAM), s.volume(5, VOICE), s.volume(5, REPLAY)), (None, None, None));
+        assert_eq!(s.inputs()[6], game);
+        assert!(s.plays_itself(5) && !s.plays_itself(MIC));
+
+        for _ in 0..20 {
+            s.apply(Action::AddChannel { name: "More".into(), from: Input::None, like: None });
+        }
+        assert_eq!(s.channels.len(), CHANNELS - 1);
+    }
+
+    #[test]
+    fn a_removed_channel_comes_back_the_way_it_was() {
+        let mut s = settings();
+        s.apply(Action::ToggleMute { channel: MUSIC });
+        s.apply(Action::SetHotkey { job: Job::Mute { channel: MUSIC }, keys: "F9".into() });
+        let before = s.clone();
+        s.apply(Action::RemoveChannel { id: MUSIC });
+        assert_eq!(s.removed().unwrap().name, "Music");
+        assert_eq!(s.channels.len(), 3);
+        assert!(!s.changed() && !s.live.contains_key(&MUSIC) && s.duck.channels.is_empty());
+        assert!(!s.muted.contains(&MUSIC) && !s.can_do(Job::Mute { channel: MUSIC }));
+
+        // What changed in the meantime stays.
+        s.apply(Action::SetCell { channel: GAME, output: VOICE, cell: Cell { on: true, vol: 5 } });
+        s.apply(Action::BringBack);
+        assert_eq!(s.live[&GAME][VOICE], Cell { on: true, vol: 5 });
+        s.apply(Action::UndoChanges);
+        assert_eq!(s, before);
+
+        // A new one can have its number.
+        s.apply(Action::RemoveChannel { id: MUSIC });
+        s.apply(Action::AddChannel { name: "New".into(), from: Input::None, like: None });
+        assert_eq!((s.channel(MUSIC).unwrap().name.as_str(), s.removed()), ("New", None));
+    }
+
+    #[test]
+    fn channels_from_the_setup_are_like_the_usual_ones() {
         let mut s = Settings::default();
-        let keys = s.hotkeys.mic.clone();
-        s.apply(Action::SetHotkey { id: HotkeyId::Discord, keys: keys.clone() });
-        assert_eq!(s.hotkeys.discord, keys);
-        assert_eq!(s.hotkeys.mic, "");
+        let before = s.clone();
+        assert_eq!(s.inputs()[GAME + 1], Input::None, "no app is touched before that is done");
+        for id in [CHAT, MUSIC, BROWSER] {
+            s.apply(Action::RemoveChannel { id });
+        }
+        for Channel { id, name, from } in before.channels[1..].iter().cloned() {
+            s.apply(Action::AddChannel { name, from, like: Some(id) });
+        }
+        s.hotkeys.swap(1, 2);
+        assert_eq!(s, before);
+
+        let teamspeak = Input::app("TeamSpeak.exe", "TeamSpeak");
+        s.apply(Action::AddChannel { name: "TeamSpeak".into(), from: teamspeak, like: Some(CHAT) });
+        assert_eq!(s.live[&5], s.live[&CHAT]);
+        assert_eq!(s.hotkeys, before.hotkeys, "the shortcut of that one is taken");
+
+        s.apply(Action::RemoveChannel { id: 5 });
+        s.apply(Action::FinishSetup);
+        assert_eq!(s.inputs()[GAME + 1], Input::Others);
+        assert_eq!(s.removed(), None, "nobody has to undo a choice from the setup");
+    }
+
+    #[test]
+    fn a_mic_is_never_both() {
+        let mut s = settings();
+        s.apply(Action::SetMic { mic: MicSource::Main, device: Some(device("Voicemod")) });
+        s.apply(Action::UseMic { mic: MicSource::Backup });
+        assert_eq!(s.source, MicSource::Main, "there is no other one yet");
+        assert!(!s.can_do(Job::Mic));
+        s.apply(Action::SetMic { mic: MicSource::Backup, device: Some(device("USB mic")) });
+        s.apply(Action::UseMic { mic: MicSource::Backup });
+        let effects = s.effects;
+        s.apply(Action::SetMic { mic: MicSource::Main, device: Some(device("USB mic")) });
+        assert_eq!(s.mics, Mics { main: Some(device("USB mic")), backup: Some(device("Voicemod")) });
+        assert_eq!((s.effects.main, s.effects.backup), (effects.backup, effects.main));
+        s.apply(Action::SetMic { mic: MicSource::Backup, device: None });
+        assert_eq!(s.source, MicSource::Main);
+    }
+
+    #[test]
+    fn effects_are_kept_apart_for_each_mic() {
+        let mut s = settings();
+        let mut effects = s.effects.main;
+        effects.gate = Gate { on: true, threshold_db: -30, release_ms: 5000 };
+        s.apply(Action::SetEffects { mic: MicSource::Main, effects });
+        assert!(!s.changed(), "they don't belong to a preset");
+        assert_eq!(s.effects.main.gate.release_ms, 1000, "kept within range");
+        assert!(!s.effects.backup.gate.on);
+    }
+
+    #[test]
+    fn what_is_not_needed_goes_nowhere() {
+        let mut s = settings();
+        for slot in OutputSlot::ALL {
+            s.apply(Action::SetOutput { slot, device: Some(device("Cable")) });
+        }
+        s.apply(Action::SetUse { slot: OutputSlot::Stream, on: false });
+        assert_eq!(s.outputs().map(|device| device.is_some()), [true, false, true, true]);
+        assert_eq!((s.volume(GAME, STREAM), s.volume(GAME, HEADPHONES)), (None, Some(80)));
+
+        assert_eq!(s.volume(MIC, REPLAY), Some(90), "as loud as for friends");
+        s.apply(Action::SetCell { channel: MIC, output: VOICE, cell: Cell { on: false, vol: 20 } });
+        assert_eq!(s.volume(MIC, REPLAY), None);
+        s.apply(Action::SetUse { slot: OutputSlot::Voice, on: false });
+        assert_eq!(s.volume(MIC, REPLAY), Some(100), "nobody could turn it on again");
+        s.apply(Action::ToggleMute { channel: MIC });
+        assert_eq!(s.volume(MIC, REPLAY), None);
+    }
+
+    #[test]
+    fn hotkeys_come_and_go() {
+        let mut s = settings();
+        let game = Job::Mute { channel: GAME };
+        s.apply(Action::SetHotkey { job: game, keys: "F8".into() });
+        s.apply(Action::SetHotkey { job: Job::Mute { channel: 9 }, keys: "F9".into() });
+        assert_eq!(s.hotkeys.len(), 4);
+        s.apply(Action::SetHotkey { job: game, keys: "F7".into() });
+        assert_eq!(s.hotkeys[3], Hotkey { job: game, keys: "F7".into() });
+        s.apply(Action::SetHotkey { job: game, keys: String::new() });
+        assert_eq!(s.hotkeys, Settings::default().hotkeys);
     }
 
     #[test]
     fn settings_survive_saving_and_missing_parts_use_defaults() {
-        let mut s = Settings::default();
-        s.apply(Action::SetInput { slot: InputSlot::Music, input: Input::App { exe: "Spotify.exe".into() } });
-        s.apply(Action::SetOutput {
-            slot: OutputSlot::Stream,
-            device: Some(DeviceRef { id: "x".into(), name: "Cable".into() }),
-        });
+        let mut s = settings();
+        let from = Input::Recording(device("Line in"));
+        s.apply(Action::AddChannel { name: "Karaoke".into(), from, like: None });
+        s.apply(Action::SetFrom { id: MUSIC, from: Input::app("vlc.exe", "VLC") });
+        s.apply(Action::SetOutput { slot: OutputSlot::Stream, device: Some(device("Cable")) });
+        s.apply(Action::SetHotkey { job: Job::Preset { id: 1 }, keys: "F5".into() });
         assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
         assert_eq!(Settings::from_json("{}").unwrap(), Settings::default());
         assert!(Settings::from_json("{ oops").is_err());
     }
 
     #[test]
-    fn settings_from_before_the_browser_channel_still_work() {
-        let mut old = serde_json::to_value(Settings::default()).unwrap();
-        old["devices"]["inputs"][InputSlot::Game as usize] = json!({ "kind": "others" });
-        old["live"]["mix"][GAME][STREAM] = json!({ "on": true, "vol": 33 });
-        old["muted"][GAME] = json!(true);
-        old["devices"]["inputs"].as_array_mut().unwrap().pop();
-        old["muted"].as_array_mut().unwrap().pop();
-        for scene in ["/live", "/presets/gaming", "/presets/streaming", "/presets/brb"] {
-            let scene = old.pointer_mut(scene).unwrap();
-            scene["mix"].as_array_mut().unwrap().pop();
-            for mic in ["voicemod", "backup"] {
-                scene["clean"][mic].as_object_mut().unwrap().remove("eq");
-            }
-        }
-
-        let new = Settings::from_json(&old.to_string()).unwrap();
-        assert_eq!(new.live.mix[BROWSER], new.live.mix[GAME]);
-        assert_eq!(new.live.mix[BROWSER][STREAM], Cell { on: true, vol: 33 });
-        assert_eq!(new.muted, [false, true, false, false, true]);
-        assert_eq!(new.devices.inputs[InputSlot::Browser as usize], Input::Browsers);
-        assert_eq!(new.live.clean, Settings::default().live.clean);
-        assert_eq!(new.presets, Settings::default().presets);
+    fn a_file_that_makes_no_sense_is_put_right() {
+        let mut odd = serde_json::to_value(settings()).unwrap();
+        odd["channels"][1]["id"] = 1.into();
+        odd["channels"][2]["id"] = 99.into();
+        odd["preset"] = 7.into();
+        odd["presets"] = serde_json::json!([]);
+        odd["muted"] = serde_json::json!([4, 3]);
+        let s = Settings::from_json(&odd.to_string()).unwrap();
+        assert_eq!(s.channels.iter().map(|c| c.id).collect::<Vec<_>>(), [GAME, BROWSER]);
+        assert_eq!((s.preset, s.presets.len(), s.changed()), (1, 1, false));
+        assert_eq!(s.live.keys().copied().collect::<Vec<_>>(), [MIC, GAME, BROWSER]);
+        assert_eq!(s.muted, [BROWSER].into());
+        assert_eq!(s.hotkeys.len(), 2, "one was for chat");
     }
 
     #[test]
-    fn settings_from_before_the_cable_for_replays_still_work() {
-        let mut s = Settings::default();
-        s.apply(Action::SetOutput {
-            slot: OutputSlot::Voice,
-            device: Some(DeviceRef { id: "x".into(), name: "b3r Mix Voice".into() }),
-        });
-        s.apply(Action::IgnoreWarning { key: "app discord".into() });
-        let mut old = serde_json::to_value(&s).unwrap();
-        old["devices"]["outputs"].as_array_mut().unwrap().pop();
-        old["ignored"] = json!(["app discord", "echo nvidia 3 2"]);
-        old["hotkeys"]["mic"] = json!("Ctrl+Alt+KeyM");
-        assert_eq!(Settings::from_json(&old.to_string()).unwrap(), s);
-
-        // Whoever picks it from now on wants it.
-        s.apply(Action::SetHotkey { id: HotkeyId::Mic, keys: "Ctrl+Alt+KeyM".into() });
-        assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
-    }
-
-    #[test]
-    fn bad_channel_numbers_are_ignored() {
-        let mut s = Settings::default();
+    fn wrong_numbers_are_ignored() {
+        let mut s = settings();
         s.apply(Action::ToggleMute { channel: 9 });
         s.apply(Action::SetCell { channel: 0, output: 7, cell: Cell { on: true, vol: 1 } });
-        assert_eq!(s, Settings::default());
+        s.apply(Action::SetCell { channel: 12, output: 0, cell: Cell { on: true, vol: 1 } });
+        s.apply(Action::RemoveChannel { id: MIC });
+        s.apply(Action::PickPreset { id: 12 });
+        s.apply(Action::BringBack);
+        assert_eq!(s, settings());
     }
 }

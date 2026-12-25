@@ -5,6 +5,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "test:ui": "node --test --test-reporter=tap tests/ui.test.mjs",
+    "test:release": "node --test --test-reporter=tap tests/release.test.mjs",
     "test:live": "node --test --test-reporter=tap tests/live.test.mjs"
   },
   "devDependencies": {

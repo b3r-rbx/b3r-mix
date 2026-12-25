@@ -1,9 +1,8 @@
 // Runs the finished app on a real Windows PC with real sound.
 //
 // Needs the app, the `probe` example, and a build machine that was set up with
-// prepare-live-test.ps1. It plays tones as if they were a
-// game, and listens to what b3r Mix sends out. Don't run it on your own PC, because
-// it deletes the saved settings.
+// prepare-live-test.ps1. It plays tones as if they were a game, and listens to what b3r Mix
+// sends out. Don't run it on your own PC, because it deletes the saved settings.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -23,12 +22,11 @@ const PROBE = join(target, 'examples/probe.exe');
 const temp = join(process.env.RUNNER_TEMP ?? process.env.TEMP, 'b3r-live');
 const TONE = join(temp, 'fake-game.exe');
 const SETTINGS = join(process.env.APPDATA, 'com.b3r.mix', 'settings.json');
-const shots = process.env.SCREENSHOTS;
-
 const VOLUMES = join(process.env.APPDATA, 'com.b3r.mix', 'volumes.json');
 const INSTALLERS = join(target, 'bundle/nsis');
+const shots = process.env.SCREENSHOTS;
 
-let app, browser, page, tone, headphones, usual;
+let app, browser, page, tone, headphones, mic, usual;
 
 const probe = async (...args) => JSON.parse((await run(PROBE, args.map(String))).stdout);
 /** The full name of what an app can record from. */
@@ -49,11 +47,27 @@ const defaults = async () => {
 };
 const about = (value, wanted) => assert.ok(Math.abs(value - wanted) < wanted * 0.05, `${value} is not about ${wanted}`);
 const button = (name) => page.getByRole('button', { name, exact: true });
-const choose = async (label, text) => {
-  const select = page.getByLabel(label).and(page.locator('select'));
-  const option = select.locator('option', { hasText: text }).first();
-  await option.waitFor({ state: 'attached', timeout: 15_000 });
-  await select.selectOption(await option.getAttribute('value'));
+const slider = (name) => page.getByRole('slider', { name, exact: true });
+const text = (words) => page.getByText(words);
+const tab = (name) => page.locator('#rail').getByRole('button', { name }).click();
+const head = (channel) => page.getByRole('button', { name: new RegExp(`^${channel} uses `) });
+const item = (name) => page.locator('.menu').getByRole('button', { name, exact: true });
+/** Chooses an app or a device from the list of a channel or an output. */
+const choose = async (what, name) => {
+  await head(what).click();
+  await item(name).click();
+};
+const turn = async (name, on) => { if (await button(name).getAttribute('aria-pressed') !== String(on)) await button(name).click(); };
+/** Changes something that the screen doesn't offer. */
+const act = (action) => page.evaluate(async (action) => (await import('/state.js')).act(action), action);
+/** What the window knows about it. Asking b3r Mix itself would take that from the window. */
+const status = () => page.evaluate(async () => (await import('/state.js')).view.status);
+/** Waits until something is the way it should be. */
+const until = async (what, isRight, seconds = 15) => {
+  for (let tries = 0; !await isRight(); tries++) {
+    assert.ok(tries < seconds * 4, `${what} takes too long`);
+    await sleep(250);
+  }
 };
 const shoot = async (name) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 
@@ -69,7 +83,8 @@ async function open() {
     }
   }
   page = browser.contexts()[0].pages()[0] ?? await browser.contexts()[0].waitForEvent('page');
-  await button('Sound setup').waitFor({ timeout: 30_000 });
+  page.setDefaultTimeout(15_000);
+  await page.locator('h1:visible').waitFor({ timeout: 30_000 });
 }
 
 async function close(...force) {
@@ -84,9 +99,10 @@ before(async () => {
   await rm(SETTINGS, { force: true });
   await mkdir(temp, { recursive: true });
   await copyFile(PROBE, TONE);
-  // This machine has no real headphones, so another virtual cable plays that part.
+  // This machine has no real headphones and no mic, so another virtual cable plays both parts.
   const { playback } = await probe('list');
   headphones = playback.find(({ name }) => /VB-Audio Virtual Cable/.test(name) && !/16/.test(name)).name;
+  mic = await recordable('CABLE Output');
   usual = await defaults();
   tone = spawn(TONE, ['tone', headphones, '700', '0.2', '900'], { stdio: 'inherit' });
   await sleep(1000);
@@ -102,10 +118,10 @@ beforeEach(async () => {
   if (app.exitCode !== null || app.signalCode !== null) await open();
   await sleep(500);
   if (await page.locator('#trial').isVisible()) await page.keyboard.press('Escape');
-  if (await page.locator('dialog[open]').count()) await button('Done').click();
-  if (await button('Undo changes').isVisible()) await button('Undo changes').click();
-  if (await button('Unmute Game everywhere').isVisible()) await button('Unmute Game everywhere').click();
-  await button('Voicemod').click();
+  if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
+  if (await page.locator('#setup').isVisible()) return;
+  await tab('Mixer');
+  for (const name of ['Undo changes', 'Unmute Game everywhere', 'Main mic']) if (await button(name).isVisible()) await button(name).click();
   await sleep(1000);
 });
 
@@ -114,21 +130,34 @@ afterEach(async (t) => {
   if (!t.passed) console.log(`The window showed: ${await page.locator('body').innerText().catch(String)}`);
 });
 
-test('hears a game without any setup', async () => {
-  await sleep(2000);
-  about((await meters()).inputs[2], 0.2);
-});
-
-test('one button adds the cables', async () => {
-  await button('Sound setup').click();
+test('the first start sets everything up', async () => {
+  await text('What will you use b3r Mix for?').waitFor();
+  // Until it's done, b3r Mix leaves all apps alone.
+  await sleep(1500);
+  assert.equal((await meters()).inputs[2], 0);
+  assert.equal(await volume('fake-game.exe'), 1);
+  const next = () => page.locator('#next').click();
+  await next();
+  await button(headphones).waitFor();
+  await button(mic).waitFor();
+  await next();
   await button('Add the cables').click();
-  await page.getByText('Your cables are ready.').waitFor({ timeout: 60_000 });
+  await text('The cables are ready.').waitFor({ timeout: 60_000 });
+  await shoot('live-cables');
+  await next();
+  const channels = await page.locator('.tiles button[aria-pressed=true] .strong').allTextContents();
+  assert.deepEqual(channels, ['Game', 'Browser'], 'no channels for apps that aren’t here');
+  await shoot('live-channels');
+  await next();
+  await page.locator('.todo', { hasText: 'Windows' }).waitFor();
+  await button('Open the mixer').click();
+  await head('Game').waitFor();
+
   await sleep(2000);
-  assert.match(await page.locator('.choice', { hasText: 'Stream mix' }).textContent(), /Connected/);
-  assert.match(await page.locator('.choice', { hasText: 'Voice chat mix' }).textContent(), /Connected/);
-  await shoot('live-setup');
-  await button('Done').click();
   await shoot('live-mixer');
+  about((await meters()).inputs[2], 0.2);
+  about(await volume('fake-game.exe'), 0.64);
+  assert.deepEqual((await status()).outputs.map(({ state }) => state), ['off', 'running', 'running', 'running']);
   assert.deepEqual(await defaults(), usual, 'the default devices stay the same');
   const { recording } = await probe('list');
   const added = recording.map(({ name }) => name).filter((name) => !name.includes('VB-Audio')).sort();
@@ -138,7 +167,7 @@ test('one button adds the cables', async () => {
   }
 });
 
-test('updating the cables leaves the ones that other apps use alone', async () => {
+test('adding a cable leaves the ones that other apps use alone', async () => {
   const ids = () => probe('list').then((list) => list.recording.map(({ id }) => id).sort());
   const all = await ids();
   await run(APP, ['--add-cables']);
@@ -152,15 +181,15 @@ test('updating the cables leaves the ones that other apps use alone', async () =
   assert.equal(before.length, all.length - 1);
   const friend = await pretend('Discord.exe', 'listen', 'recording', await recordable('b3r Mix Voice'), 90, 700);
   await open();
-  await page.getByText('There’s a new cable for NVIDIA.').waitFor();
+  await text('“b3r Mix Replay” isn’t there yet').waitFor();
   await shoot('live-new-cable');
-  await button('Update the cables').click();
-  await page.locator('#guide-nvidia.here').getByText('b3r Mix Replay').waitFor({ timeout: 60_000 });
+  await button('Add the cable').click();
+  await page.locator('#guide-discord').getByText('Set up right').waitFor({ timeout: 60_000 });
   const after = await ids();
   assert.deepEqual(before.filter((id) => !after.includes(id)), [], 'the others are still the same devices');
   assert.equal(after.length, all.length);
   assert.deepEqual(await defaults(), usual);
-  await page.locator('#guide-discord').getByText('Set up right').waitFor({ timeout: 10_000 });
+  await until('the new cable', async () => (await status()).outputs[3].state === 'running');
   assert.equal(friend.exitCode, null, 'nobody was cut off');
   friend.kill();
 });
@@ -176,11 +205,11 @@ test('OBS gets the game, without gaps', async () => {
   assert.ok(voice[700] < 0.001, 'the game is off for friends');
 });
 
-test('the headphones column sets how loud the game plays, and OBS hears no difference', async () => {
+test('the fader for you sets how loud the game plays, and OBS hears no difference', async () => {
   about(await volume('fake-game.exe'), 0.64);
   const heard = hear('b3r Mix Stream', 700);
   await sleep(1500);
-  await button('Game to Your headphones').click();
+  await button('Game to your headphones').click();
   const change = await heard;
   console.log(`b3r Mix while turning the game off in the headphones: ${JSON.stringify(change)}`);
   about(change[700], 0.2 * 0.36);
@@ -213,11 +242,45 @@ test('the browser has its own channel', async () => {
   const { inputs } = await meters();
   about(inputs[2], 0.2);
   about(inputs[5], 0.2);
-  await page.getByRole('slider', { name: 'Browser volume in Stream' }).fill('30');
+  await slider('Browser volume in your stream').fill('30');
   const heard = await hear('b3r Mix Stream', 700, 900);
   about(heard[700], 0.2 * 0.36);
   about(heard[900], 0.2 * 0.09);
   video.kill();
+});
+
+test('any app can get a channel, and lose it again', async () => {
+  const apps = [await pretend('Discord.exe', 'tone', headphones, 900, 0.2, 60), await pretend('Spotify.exe', 'tone', headphones, 1100, 0.1, 60)];
+  for (const [name, channel] of [['Discord', 'Chat'], ['Spotify', 'Music']]) {
+    await button('Add a channel').click();
+    await item(name).click();
+    await head(channel).waitFor();
+  }
+  await shoot('live-new-channels');
+  // Only you hear a new one, until you want it.
+  await button('Music to your stream').click();
+  await slider('Music volume in your stream').fill('50');
+  await sleep(2500);
+  about(await volume('Discord.exe'), 0.64);
+  const { inputs } = await meters();
+  for (const [n, peak] of [[2, 0.2], [3, 0.2], [4, 0.1]]) about(inputs[n], peak);
+  let heard = await hear('b3r Mix Stream', 700, 900, 1100);
+  about(heard[700], 0.2 * 0.36);
+  assert.ok(heard[900] < 0.001, `${heard[900]}`);
+  about(heard[1100], 0.1 * 0.25);
+
+  await head('Chat').click();
+  await button('Remove the channel Chat').click();
+  await text('Chat is removed. Its sound now comes in through Game.').waitFor();
+  await sleep(1500);
+  heard = await hear('b3r Mix Stream', 700, 900);
+  about(heard[900], 0.2 * 0.36);
+  await button('Bring it back').click();
+  await sleep(1500);
+  heard = await hear('b3r Mix Stream', 700, 900);
+  about(heard[700], 0.2 * 0.36);
+  assert.ok(heard[900] < 0.001, `${heard[900]}`);
+  apps.forEach((one) => one.kill());
 });
 
 test('recorders keep their volume, so replays sound right', async () => {
@@ -225,7 +288,7 @@ test('recorders keep their volume, so replays sound right', async () => {
   const names = ['nvcontainer.exe', 'recorder.exe'];
   const recorders = [];
   for (const name of names) recorders.push(await pretend(name, 'listen', 'playback', headphones, 20, 700));
-  await page.getByRole('slider', { name: 'Game volume in Your headphones' }).fill('30');
+  await slider('Game volume in your headphones').fill('30');
   await sleep(6000);
   about(await volume('fake-game.exe'), 0.09);
   for (const name of names) assert.equal(await volume(name), 1, name);
@@ -246,152 +309,153 @@ test('an app that was muted in Windows for a while comes back', async () => {
 
 test('the test button plays what viewers get', async () => {
   // Here a cable has to do, which b3r Mix wouldn't choose by itself.
-  await button('Sound setup').click();
-  await choose(/^Your headphones/, headphones);
-  await page.locator('.choice', { hasText: 'Where you listen' }).getByText('Connected').waitFor();
-  await button('Done').click();
-  await button('Test Stream').click();
-  await page.getByText('This is what viewers hear.').waitFor({ timeout: 12_000 });
+  await choose('You', headphones);
+  await until('playing to the headphones', async () => (await status()).outputs[0].state === 'running');
+  await button('Test your stream').click();
+  await text('This is what viewers hear.').waitFor();
   await shoot('live-test');
   await sleep(700);
   // The recording plays at the volume it has on the stream, and the game steps back.
   about(await volume('fake-game.exe'), 0.64 * 0.06);
-  const heard = await probe('listen', 'recording', await recordable('CABLE Output'), 3, 700);
+  const heard = await probe('listen', 'recording', mic, 3, 700);
   assert.ok(Math.abs(heard[700] - 0.2 * 0.36) < 0.2 * 0.64 * 0.06 * 1.3, `${heard[700]}`);
-  await page.getByText('That worked, and the volume is good.').waitFor({ timeout: 8000 });
+  await text('That worked, and the volume is good.').waitFor();
   await sleep(1000);
   about(await volume('fake-game.exe'), 0.64);
   await page.keyboard.press('Escape');
-  await button('Sound setup').click();
-  await choose(/^Your headphones/, 'Nothing');
+  await choose('You', 'Nothing');
 });
 
-test('the setup guide sees which mic an app uses', async () => {
-  const wrong = await pretend('Discord.exe', 'listen', 'recording', await recordable('CABLE Output'), 60, 700);
-  await page.getByText(/^Discord uses “CABLE Output/).waitFor({ timeout: 10_000 });
+test('the guide sees which mic an app uses', async () => {
+  const wrong = await pretend('Discord.exe', 'listen', 'recording', mic, 60, 700);
+  await text(`Discord uses “${mic}” as your mic, so friends don’t hear your mix.`).waitFor();
   await button('Show me how').click();
-  const state = page.locator('#guide-discord .state');
-  await state.getByText(/^Uses “CABLE Output/).waitFor();
+  await button('All apps').click();
+  const row = page.locator('#guide-discord');
+  await row.getByText(`It uses “${mic}”.`).waitFor();
   await shoot('live-guide');
   wrong.kill();
-  await sleep(1000);
+  await row.getByText('Not open').waitFor();
   const right = await pretend('Discord.exe', 'listen', 'recording', await recordable('b3r Mix Voice'), 60, 700);
-  await state.getByText('Set up right').waitFor({ timeout: 10_000 });
+  await row.getByText('Set up right').waitFor();
   right.kill();
-  await state.getByText('Not open').waitFor({ timeout: 10_000 });
+  await row.getByText('Not open').waitFor();
 });
 
 test('friends hear the mic through the voice cable', async () => {
-  // The recording end of the pretend headphones is the pretend mic.
-  await button('Sound setup').click();
-  await choose(/^Backup mic/, 'CABLE Output');
-  await button('Done').click();
+  await head('Mic').click();
+  await page.locator('.menu-group', { hasText: 'Backup mic' }).getByRole('button', { name: mic }).click();
   await button('Backup mic').click();
-  await button('Noise removal').click();
+  await tab('Voice');
+  await turn('Noise removal', false);
   await sleep(3000);
+  await shoot('live-voice');
   const heard = await hear('b3r Mix Voice', 700);
   // The game plays at 0.64 here, and the mic is at volume 90.
   about(heard[700], 0.2 * 0.64 * 0.81);
   assert.ok(heard.broken <= 1, `${heard.broken} breaks in 4 seconds`);
-  await button('Voicemod').click();
-  await button('Undo changes').click();
 });
 
 test('replays have every sound exactly once, even with music for friends', async () => {
   const hz = { voice: 500, game: 700, friend: 900, music: 1100, video: 1300 };
-  // Nobody listens to the stream now, so its cable can stand in for Voicemod's mic.
-  const cable = (await probe('list')).playback.find(({ name }) => name.startsWith('b3r Mix Stream')).name;
-  await button('Sound setup').click();
-  await choose(/^Stream mix/, 'Nothing');
-  await choose(/^Voicemod/, 'b3r Mix Stream');
-  await button('Done').click();
+  // Nobody listens to the stream now, so its cable can stand in for a voice changer's mic.
+  await choose('Stream', 'Nothing');
+  const { recording, playback } = await probe('list');
+  const [changer, cable] = [recording, playback].map((all) => all.find(({ name }) => name.startsWith('b3r Mix Stream')));
+  await act({ type: 'setMic', mic: 'main', device: { id: changer.id, name: changer.name } });
   const playing = [
-    await pretend('VoicemodV3.exe', 'tone', cable, hz.voice, 0.1, 90),
+    await pretend('VoicemodV3.exe', 'tone', cable.name, hz.voice, 0.1, 90),
     await pretend('Discord.exe', 'tone', headphones, hz.friend, 0.2, 90),
     await pretend('Spotify.exe', 'tone', headphones, hz.music, 0.2, 90),
     await pretend('chrome.exe', 'tone', headphones, hz.video, 0.2, 90),
   ];
-  await button('Compressor').click();
-  await button('Lower music when I talk').click();
-  await button('Music to Voice chat').click();
-  await page.getByRole('slider', { name: 'Music volume in Voice chat' }).fill('50');
+  await button('Music to voice chat').click();
+  await slider('Music volume in voice chat').fill('50');
+  await tab('Voice');
+  await turn('Compressor', true);
 
   // With this mic, NVIDIA would have the music twice.
+  await tab('Mixer');
   const wrong = await pretend('nvcontainer.exe', 'listen', 'recording', await recordable('b3r Mix Voice'), 60, 700);
-  await page.getByText('NVIDIA records “b3r Mix Voice” instead of “b3r Mix Replay”.').waitFor({ timeout: 10_000 });
+  await text('Sounds for your friends are in your NVIDIA replays twice.').waitFor();
   await shoot('live-replay-mic');
   await button('Show me how').click();
+  await button('All apps').click();
   wrong.kill();
-  const state = page.locator('#guide-nvidia .state');
-  await state.getByText('Not open').waitFor({ timeout: 10_000 });
+  const row = page.locator('#guide-nvidia');
+  await row.getByText('Not open').waitFor();
 
   // It records everything you hear, and one mic.
   const nvidia = async (...from) => JSON.parse((await run(join(temp, 'nvcontainer.exe'), ['listen', ...from, '8', ...Object.values(hz).map(String)])).stdout);
-  const recording = Promise.all([nvidia('playback', headphones), nvidia('recording', await recordable('b3r Mix Replay'))]);
-  await state.getByText('Set up right').waitFor({ timeout: 8000 });
-  const [desktop, mic] = await recording;
-  await button('Done').click();
+  const both = Promise.all([nvidia('playback', headphones), nvidia('recording', await recordable('b3r Mix Replay'))]);
+  await row.getByText('Set up right').waitFor({ timeout: 8000 });
+  const [desktop, voice] = await both;
   const friends = await hear('b3r Mix Voice', ...Object.values(hz));
   playing.forEach((one) => one.kill());
-  console.log(`b3r Mix: a replay has ${JSON.stringify({ desktop, mic })}, and friends hear ${JSON.stringify(friends)}`);
+  console.log(`b3r Mix: a replay has ${JSON.stringify({ desktop, voice })}, and friends hear ${JSON.stringify(friends)}`);
   const sounds = (heard) => Object.keys(hz).filter((name) => heard[hz[name]] > 0.004);
   assert.deepEqual(sounds(desktop), ['game', 'friend', 'music', 'video']);
-  assert.deepEqual(sounds(mic), ['voice']);
+  assert.deepEqual(sounds(voice), ['voice']);
   assert.deepEqual(sounds(friends), ['voice', 'music']);
   // The compressor changed it, for both.
-  about(mic[hz.voice], friends[hz.voice]);
-  assert.ok(Math.abs(mic[hz.voice] - 0.1 * 0.81) > 0.005, `${mic[hz.voice]}`);
+  about(voice[hz.voice], friends[hz.voice]);
+  assert.ok(Math.abs(voice[hz.voice] - 0.1 * 0.81) > 0.005, `${voice[hz.voice]}`);
 
-  await button('Lower music when I talk').click();
-  await button('Sound setup').click();
-  await choose(/^Voicemod/, 'Nothing');
-  await choose(/^Stream mix/, 'b3r Mix Stream');
+  await act({ type: 'setMic', mic: 'main', device: null });
+  await tab('Mixer');
+  await choose('Stream', 'b3r Mix Stream');
 });
 
 test('adds little delay', async () => {
   const beeps = await pretend('fake-beeper.exe', 'beep', headphones, 60);
-  await sleep(1500);
-  await button('Sound setup').click();
-  await choose(/^Music/, 'Fake-beeper');
-  await button('Done').click();
+  await choose('Music', 'Fake-beeper');
   // The steady tone would hide the beeps.
   await button('Mute Game everywhere').click();
-  await page.getByRole('slider', { name: 'Music volume in Stream' }).fill('100');
-  await page.getByRole('slider', { name: 'Music volume in Your headphones' }).fill('100');
+  await button('Music to your stream').click();
+  await slider('Music volume in your stream').fill('100');
+  await slider('Music volume in your headphones').fill('100');
   await sleep(4000);
-  // What you hear, and what OBS hears.
-  const you = await recordable('CABLE Output');
-  const obs = await probe('delay', 'recording', you, 'recording', await recordable('b3r Mix Stream'), 8);
+  // The mic is where your headphones end, so it has what you hear.
+  const obs = await probe('delay', 'recording', mic, 'recording', await recordable('b3r Mix Stream'), 8);
   console.log(`b3r Mix: OBS hears it ${obs.ms} ms after you do (${obs.beeps} beeps)`);
-  // The same cable is the mic here.
   await button('Backup mic').click();
-  await button('Noise removal').click();
   await sleep(2500);
-  const friends = await probe('delay', 'recording', you, 'recording', await recordable('b3r Mix Voice'), 8);
+  const friends = await probe('delay', 'recording', mic, 'recording', await recordable('b3r Mix Voice'), 8);
   console.log(`b3r Mix: friends hear the mic ${friends.ms} ms later (${friends.beeps} beeps)`);
   beeps.kill();
   assert.ok(obs.ms < 90 && friends.ms < 90, `${obs.ms} and ${friends.ms} ms`);
 });
 
-test('a block switches the sound off', async () => {
-  await button('Game to Stream').click();
+test('a button switches the sound off', async () => {
+  await button('Game to your stream').click();
   await sleep(500);
   assert.ok((await hear('b3r Mix Stream', 700))[700] < 0.001);
-  await button('Undo changes').click();
 });
 
-test('a global hotkey works from outside the app', async () => {
-  await run('powershell', ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^%v')"]);
-  await button('Unmute Mic everywhere').waitFor({ timeout: 5000 });
+test('hotkeys work from outside the app', async () => {
+  const press = (keys) => run('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${keys}')`]);
+  await press('^%v');
+  await button('Unmute Mic everywhere').waitFor();
+
+  await tab('Settings');
+  await button('Add a hotkey').click();
+  await button('Switch to Gaming').click();
+  await page.keyboard.press('Control+Alt+G');
+  await page.getByRole('button', { name: 'Change shortcut for Switch to Gaming, now Ctrl + Alt + G' }).waitFor();
+  await tab('Mixer');
+  await press('^%g');
+  await page.locator('#presets button[aria-pressed=true]', { hasText: 'Gaming' }).waitFor();
+  await button('Streaming').click();
 });
 
 test('closing gives apps their own volume back, and opening brings everything back', async () => {
+  if (await button('Mute Mic everywhere').isVisible()) await button('Mute Mic everywhere').click();
   await sleep(1000);
   await close();
   about(await volume('fake-game.exe'), 1);
   await assert.rejects(readFile(VOLUMES), 'nothing is left to put back');
   const saved = JSON.parse(await readFile(SETTINGS, 'utf8'));
-  assert.equal(saved.muted[0], true);
+  assert.deepEqual(saved.muted, [0]);
   await open();
   await button('Unmute Mic everywhere').waitFor();
   await sleep(3000);
@@ -419,18 +483,15 @@ test('uses little of the processor', async () => {
   assert.ok(share > 0 && share < 0.25);
 });
 
-test('only a key that works is kept', { skip: !process.env.UPDATE_KEY }, async () => {
-  const [open, key] = [page.locator('#open-updates'), page.getByLabel('Paste the key here.')];
-  await open.click();
-  await key.fill('github_pat_wrong');
-  await button('Use this key').click();
-  await page.getByText('GitHub doesn’t know this key.').waitFor({ timeout: 20_000 });
-  await key.fill(process.env.UPDATE_KEY);
-  await button('Use this key').click();
-  await page.getByText(/^You have the newest version|is ready/).waitFor({ timeout: 60_000 });
-  await shoot('live-updates');
-  await button('Remove the key').click();
-  await button('Open GitHub').waitFor();
+test('looks for updates, and saves a report', async () => {
+  await tab('Settings');
+  // What GitHub says depends on whether there was a release already.
+  await page.locator('#update-text').getByText(/newest version|is ready|can’t be found right now/).waitFor({ timeout: 60_000 });
+  await button('Save a problem report').click();
+  await text('Saved on your desktop as “b3r Mix report.txt”.').waitFor();
+  await shoot('live-settings');
+  const report = await readFile(join(process.env.USERPROFILE, 'Desktop/b3r Mix report.txt'), 'utf8');
+  for (const part of ['Version ', headphones, 'fake-game.exe plays on', 'b3r Mix Voice (', '"presets"']) assert.ok(report.includes(part), `${part} is missing in ${report}`);
 });
 
 test('installs, updates, and uninstalling leaves nothing behind', async () => {
@@ -442,6 +503,7 @@ test('installs, updates, and uninstalling leaves nothing behind', async () => {
   const own = await cables();
   assert.equal(own.length, 3);
   await run(installer, ['/S']);
+  assert.match(await readFile(join(folder, 'licences.txt'), 'utf8'), /IBM Plex/);
   const first = spawn(join(folder, 'b3r-mix.exe'), { stdio: 'ignore' });
   await sleep(6000);
   about(await volume('fake-game.exe'), 0.64);

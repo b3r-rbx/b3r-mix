@@ -218,11 +218,12 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "b3r-mix"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "b3rmix-engine",
+ "minisign-verify",
  "serde",
- "sha2",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
@@ -233,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "b3rmix-engine"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "nnnoiseless",
  "serde",
@@ -1993,6 +1994,12 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
