@@ -468,24 +468,29 @@ test('a mic that is too loud is noticed, and can be turned down', async () => {
 
 test('clear voice sets the effects, and the recording plays with and without them', async () => {
   // Like a voice changer, or its tones would count as noise.
-  await useRealMic('Microphone (Voicemod Virtual Audio Device (WDM))');
+  await useRealMic('Microphone (Clownfish)');
   await choose('You', headphones);
   await until('playing to the headphones', async () => (await status()).outputs[0].state === 'running');
   const effects = async () => (await view()).settings.effects.main;
-  const before = await effects();
   await tab('Voice');
+  await turn('Noise removal', false);
+  const before = await effects();
   const voice = await pretend('fake-voice.exe', 'beep', headphones, 60, 0.3);
   await button('Clear voice').click();
   await text('Done. This is how others hear you now.').waitFor();
+  await until('the new effects', async () => {
+    const { eq, comp, auto, ess } = await effects();
+    return [eq, comp, auto, ess].every(({ on }) => on);
+  });
   await shoot('live-clear-voice');
-  const { eq, comp, auto, ess } = await effects();
-  assert.ok([eq, comp, auto, ess].every(({ on }) => on));
+  const { comp, auto } = await effects();
   await button('Undo').click();
   await until('the old effects', async () => JSON.stringify(await effects()) === JSON.stringify(before));
 
   await button('Before and after').click();
   await text('This is you, over and over.').waitFor();
   voice.kill();
+  await turn('EQ', true);
   await button('Natural').click();
   await slider('1000 Hz').fill('-12');
   await sleep(1500);
