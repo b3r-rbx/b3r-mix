@@ -5,6 +5,7 @@ import { $, PLUS, chevron, el, icon, keyed, meter, press, redrawIcon, segments, 
 import { BROWSERS, ICONS, NOTHING, OTHERS, appSource, appsHere, channelName, clear, inShort, isAudioTool, isOwnCable, kindOf, nameOf, quoted, sameDevice, sameSource, sortOf } from './known.js';
 import { nameField, opens } from './menu.js';
 import { FRIENDS, MIC, OUTPUTS, REPLAY, YOU, act, cell, channels, effects, falling, go, heard, installed, isMuted, isUsed, mixes, nameOfChannel, onChange, screen, setCell, view } from './state.js';
+import { howToTalk } from './talk.js';
 import { startTrial } from './trial.js';
 
 // What can be chosen
@@ -154,6 +155,7 @@ function noteOf({ id, name, from }) {
   const { state } = view.status.inputs[id === MIC ? Number(view.settings.source === 'backup') : id + 1];
   if (id === MIC && view.micLost) return ['Not running', 'bad'];
   if (state === 'failed') return ['Not working', 'bad'];
+  if (id === MIC && heard?.open === false && !isMuted(MIC)) return [howToTalk() || 'Closed'];
   if (state === 'missing') return [from.kind === 'app' ? `${nameOf(from)} isn’t open` : from.kind === 'browsers' ? 'No browser is open' : 'Not connected'];
   if (kindOf(from) === 'chat' && isUsed(OUTPUTS[FRIENDS]) && cell(id, FRIENDS).on && !isMuted(id)) return ['Echo for friends', 'warn'];
   const elsewhere = playsElsewhere(from);

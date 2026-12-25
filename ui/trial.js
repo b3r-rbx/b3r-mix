@@ -1,7 +1,7 @@
 // Records a few seconds of what others get and plays them, to check a mix before it counts.
 // Clear voice does the same with your voice alone, and sets the effects that suit it.
 
-import { $, CROSS, icon, meter, setText } from './dom.js';
+import { $, CROSS, icon, meter, segments, setText } from './dom.js';
 import { OUTPUTS, YOU, act, heard, invoke, run, view } from './state.js';
 
 const CRACKED = 'Your mic itself is too loud, so your voice cracks. Turn it down, and b3r Mix records you again.';
@@ -36,11 +36,20 @@ const TEXTS = {
   clear: {
     title: 'Clear voice',
     recording: 'Talk now, the way you always do. After 5 seconds, b3r Mix sets the effects for your voice.',
-    playing: 'This is how others hear you now.',
+    playing: 'Done. This is how others hear you now. You can still change each effect while you listen.',
     good: 'Done. The effects are set for your voice, and you can still change each of them.',
     quiet: 'Done, but you’re still very quiet. Turn your mic up in Windows, or move closer to it.',
     silent: 'Nothing came through, so everything stays as it was. Check that your mic is turned on.',
     loud: 'Done. You’re quite loud now. If that is too much, turn down the volume boost of the compressor.',
+  },
+  compare: {
+    title: 'Before and after',
+    recording: 'Talk now, the way you always do. This records 5 seconds.',
+    playing: 'This is you, over and over. Change the effects while you listen.',
+    good: 'That’s it. Record again to listen once more.',
+    quiet: 'You’re very quiet. Press “Clear voice”, or turn your mic up in Windows.',
+    silent: 'Nothing came through. Check that your mic is turned on.',
+    loud: 'You’re too loud at times. Turn down the volume boost of the compressor.',
   },
 };
 
@@ -56,14 +65,16 @@ let testing = null;
 
 export const startTrial = (o) => start(OUTPUTS[o].slot);
 export const clearVoice = () => start('clear');
+export const compareVoice = () => start('compare');
+const isVoice = () => ['clear', 'compare'].includes(testing.slot);
 
 async function start(slot) {
-  const mine = testing = { slot, began: false, problem: '', before: null };
+  const mine = testing = { slot, began: false, problem: '', before: null, plain: false };
   setText($('trial-title'), TEXTS[slot].title);
-  setText($('again'), slot === 'clear' ? 'Record again' : 'Test again');
+  setText($('again'), isVoice() ? 'Record again' : 'Test again');
   showTrial();
   try {
-    await invoke('try_out', { mix: slot === 'clear' ? null : slot });
+    await invoke('try_out', { mix: isVoice() ? null : slot, tune: slot === 'clear' });
     mine.began = true;
   } catch (error) {
     mine.problem = String(error);
@@ -77,6 +88,11 @@ function stop() {
   showTrial();
   invoke('stop_trial');
 }
+const showSides = segments($('compare-with'), (plain) => {
+  testing.plain = plain;
+  invoke('play_plain', { plain });
+  showTrial();
+});
 $('again').addEventListener('click', () => start(testing.slot));
 $('undo-voice').addEventListener('click', () => { act({ type: 'setEffects', ...testing.before }); stop(); });
 $('mic-down').addEventListener('click', async () => {
@@ -104,16 +120,19 @@ export function showTrial() {
     act({ type: 'setEffects', mic, effects: better });
   }
   const cracked = verdict === 'cracked';
-  const over = !!testing.problem || ['finished', 'failed'].includes(state);
+  const loops = isVoice() && state === 'playing';
+  const over = !!testing.problem || loops || ['finished', 'failed'].includes(state);
   const unheard = state === 'playing' && view.status.outputs[YOU].state !== 'running';
-  setText($('trial-text'), testing.problem || (state === 'finished' ? cracked ? CRACKED : texts[verdict]
+  setText($('trial-text'), testing.problem || (cracked && (over || state === 'finished') ? CRACKED : state === 'finished' ? texts[verdict]
     : state === 'failed' ? reason
       : unheard ? 'To hear it, choose your headphones under You in the mixer.' : texts[state]));
   $('trial').classList.toggle('playing', state === 'playing');
-  progress.node.hidden = over;
+  progress.node.hidden = over && !loops;
   progress.show(done);
   $('again').hidden = !over;
-  $('again').classList.toggle('main', !cracked);
+  $('again').classList.toggle('main', !cracked && !loops);
+  $('compare-with').hidden = !loops;
+  if (loops) showSides([[false, 'With effects'], [true, 'Without']], testing.plain);
   $('mic-down').hidden = !over || !cracked;
   $('undo-voice').hidden = !over || !testing.before;
 }

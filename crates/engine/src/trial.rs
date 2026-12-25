@@ -2,13 +2,14 @@
 //! headphones, to check it before going live. Or of the mic alone, to set its effects.
 
 use crate::backend;
+use crate::dsp::cleanup::CleanupChain;
 use crate::dsp::cracks::is_broken;
 use crate::engine::{lock, spawn, Shared, StreamStatus, Worker};
-use crate::model::{Cleanup, DeviceRef, Input, MicSource, OutputSlot, MIC};
+use crate::model::{Cleanup, DeviceRef, Input, MicSource, OutputSlot, HEADPHONES, MIC};
 use crate::ring::Ring;
 use crate::setup::is_voice_changer;
-use crate::tune::{loudness, through, tune};
-use crate::{frame_peak, gain_to_db, Frame, SAMPLE_RATE};
+use crate::tune::{loudness, settled, tune};
+use crate::{frame_peak, gain_to_db, Frame, BLOCK, SAMPLE_RATE};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,8 @@ const SKIP: usize = SAMPLE_RATE as usize / 10;
 const PATIENCE: Duration = Duration::from_secs(3);
 /// Apps get quieter during this time, and louder again at the end.
 const HUSH: Duration = Duration::from_millis(400);
+/// How often a voice plays, which is for two minutes.
+const ROUNDS: usize = 24;
 /// Kept ready for the mixer.
 const AHEAD: usize = SAMPLE_RATE as usize / 5;
 const TICK: Duration = Duration::from_millis(20);
@@ -43,8 +46,9 @@ pub enum Subject {
     /// `cable` is the end of the mix's cable that other apps listen to. Recording there
     /// also tests the way through Windows. Without one, the mix itself is recorded.
     Mix { mix: OutputSlot, cable: Option<DeviceRef> },
-    /// The mic in use without its effects, to find the ones that suit it.
-    Voice,
+    /// The mic in use without its effects, to hear what they do. It plays over and over,
+    /// with the effects as they are by then. With `tune` it first finds the ones that suit.
+    Voice { tune: bool },
 }
 
 /// What the mixer makes a copy of.
@@ -131,39 +135,69 @@ fn run(
     let (mic, health) = (settings.source, &shared.mics[settings.source as usize]);
     let (tap, cable) = match &subject {
         Subject::Mix { mix, cable } => (Tap::Mix(*mix as usize), cable.clone()),
-        Subject::Voice => (Tap::Mic(mic as usize), None),
+        Subject::Voice { .. } => (Tap::Mic(mic as usize), None),
     };
     let has_mic = match tap {
         Tap::Mix(mix) => settings.volume(MIC, mix).is_some(),
         Tap::Mic(_) => true,
     };
     let before = health.cuts();
-    let mut recorded = record(shared, tap, cable, show, stopped)?;
+    let recorded = record(shared, tap, cable, show, stopped)?;
     let cuts = health.cuts() - before;
     let mut verdict = judge(&recorded);
     if verdict == Verdict::Silent || stopped() {
         return Ok(verdict);
     }
-    if let Subject::Voice = subject {
-        let changed = settings.mics.get(mic).as_ref().is_some_and(|mic| is_voice_changer(&mic.name));
-        let effects = tune(&recorded, changed, settings.effects.get(mic));
-        recorded = through(&recorded, &effects);
-        verdict = judge(&recorded);
-        suggest(mic, effects);
+    let before = *settings.effects.get(mic);
+    let mut effects = before;
+    if let Subject::Voice { tune: wanted } = subject {
+        if wanted {
+            let changed = settings.mics.get(mic).as_ref().is_some_and(|mic| is_voice_changer(&mic.name));
+            effects = tune(&recorded, changed, &before);
+            suggest(mic, effects);
+        }
+        verdict = judge(&settled(&recorded, &effects));
     }
     if has_mic && is_broken(cuts, LENGTH as f32 / SAMPLE_RATE as f32) {
         verdict = Verdict::Cracked;
     }
-    let played = |done: usize| show(Stage::Playing { done: done as f32 / LENGTH as f32, verdict });
+    let is_voice = matches!(subject, Subject::Voice { .. });
+    if is_voice && settings.outputs[HEADPHONES].is_none() {
+        return Ok(verdict);
+    }
+    let played = |done: usize| {
+        show(Stage::Playing { done: (done % recorded.len()) as f32 / recorded.len() as f32, verdict });
+    };
     played(0);
     shared.hush.store(true, Ordering::Relaxed);
     std::thread::sleep(HUSH);
+    let mut chain = CleanupChain::default();
+    if is_voice {
+        // It knows the voice before anybody hears it.
+        recorded.clone().chunks_mut(BLOCK).for_each(|block| chain.process(block, &effects, false));
+    }
+    let all = recorded.len() * if is_voice { ROUNDS } else { 1 };
     let mut next = 0;
-    while (next < recorded.len() || !shared.playback.is_empty()) && !stopped() {
+    while (next < all || !shared.playback.is_empty()) && !stopped() {
         let waiting = shared.playback.len();
-        let more = (next + AHEAD.saturating_sub(waiting)).min(recorded.len());
-        shared.playback.push(&recorded[next..more]);
-        next = more;
+        if is_voice {
+            let latest = *lock(&shared.settings).effects.get(mic);
+            // The new ones can take a moment to get there.
+            if latest != before {
+                effects = latest;
+            }
+        }
+        let plain = shared.plain.load(Ordering::Relaxed);
+        let more = (next + AHEAD.saturating_sub(waiting)).min(all);
+        while next < more {
+            let from = next % recorded.len();
+            let mut block = recorded[from..recorded.len().min(from + BLOCK)].to_vec();
+            if is_voice {
+                chain.process(&mut block, &effects, plain);
+            }
+            shared.playback.push(&block);
+            next += block.len();
+        }
         played(next.saturating_sub(waiting));
         std::thread::sleep(TICK);
     }

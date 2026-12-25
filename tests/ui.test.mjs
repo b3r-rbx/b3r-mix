@@ -127,7 +127,8 @@ test('everything fits', async () => {
     await page.setViewportSize({ width: 1360, height });
     await tab(name);
     const { tall, wide } = await overflow();
-    assert.ok(tall <= 0 && wide <= 0, `${name}: ${tall}px too tall, ${wide}px too wide`);
+    // The voice has more settings than there is room for.
+    assert.ok((tall <= 0 || name === 'Voice') && wide <= 0, `${name}: ${tall}px too tall, ${wide}px too wide`);
   }
   // Something always moves out of the way in a small window, but nothing sideways.
   await page.setViewportSize({ width: 420, height: 800 });
@@ -386,7 +387,7 @@ test('each mic has its own effects', async () => {
   assert.equal(await pressed('Gate'), 'false');
   await slider('Volume boost').fill('9');
   const { main, backup } = (await settings()).effects;
-  assert.deepEqual([main.gate, main.comp.boostDb], [{ on: true, thresholdDb: -30, releaseMs: 250 }, 4]);
+  assert.deepEqual([main.gate, main.comp.boostDb], [{ on: true, thresholdDb: -30, attackMs: 2, holdMs: 120, releaseMs: 250 }, 4]);
   assert.deepEqual([backup.gate.on, backup.comp.boostDb], [false, 9]);
   await text('These settings are for Headset mic. Your other mic has its own.').waitFor();
   await tab('Mixer');
@@ -421,15 +422,19 @@ test('the effects leave the soundboard of Voicemod alone', async () => {
 
 test('effects say and show what they do', async () => {
   await tab('Voice');
-  for (const name of ['Noise removal', 'Gate', 'EQ', 'Compressor']) await button(name).click();
+  for (const name of ['Noise removal', 'Gate', 'EQ', 'Compressor', 'Automatic volume', 'De-esser', 'Pop filter']) await button(name).click();
   await shoot('voice');
-  await slider('Treble').fill('6');
-  await text('+6 dB').waitFor();
-  await text('−2 dB').waitFor();
+  assert.equal(await pressed('Clear'), 'true');
+  await slider('8000 Hz').fill('6');
+  assert.equal(await slider('8000 Hz').getAttribute('aria-valuetext'), '+6 dB');
+  assert.deepEqual(await names('.pitches .number'), ['−3', '−2', '−3', '−1', '0', '+2', '+4', '+6']);
+  assert.equal(await pressed('Clear'), 'false');
   await slider('Remove rumble below').fill('0');
   await page.getByText('Off', { exact: true }).waitFor();
   assert.equal(await slider('Remove rumble below').getAttribute('aria-valuetext'), 'Off');
-  assert.deepEqual((await settings()).effects.main.eq, { on: true, lowCutHz: 0, bassDb: -2, middleDb: 0, trebleDb: 6 });
+  assert.deepEqual((await settings()).effects.main.eq, { on: true, lowCutHz: 0, bands: [-3, -2, -3, -1, 0, 2, 4, 6] });
+  await button('Natural').click();
+  assert.deepEqual((await settings()).effects.main.eq.bands, Array(8).fill(0));
 
   // Your own voice moves next to the yellow line of the gate.
   const voice = page.locator('.effect .now').nth(1);
@@ -438,6 +443,183 @@ test('effects say and show what they do', async () => {
   await page.evaluate(() => { window.fake.levels.inputs[0] = 0.001; });
   await page.waitForFunction(() => !document.querySelectorAll('.effect .now')[1].classList.contains('open'));
   assert.notEqual(await voice.getAttribute('d'), loud);
+});
+
+test('the handles of the EQ are on its curve', async () => {
+  await tab('Voice');
+  await slider('Remove rumble below').fill('0');
+  // Alone, a band reaches exactly what it is set to in its middle.
+  await change((fake) => { fake.settings.effects.main.eq = { on: true, lowCutHz: 0, bands: [0, 0, 0, 12, 0, 0, -12, 0] }; });
+  const [curve, dots] = await page.evaluate(() => {
+    const svg = document.querySelector('.graph:has(.handle) svg'), box = svg.getBoundingClientRect();
+    const points = svg.querySelector('.front').getAttribute('d').slice(1).split('L').map((point) => point.split(' ').map(Number));
+    const handles = [...document.querySelectorAll('.handle')].map((node) => node.getBoundingClientRect());
+    // A handle moves within its box, half of its own height away from both ends.
+    const middle = (box, db) => box.bottom - 9 - (box.height - 18) * (db + 12) / 24;
+    return [points.map(([x, y]) => [box.left + x / 240 * box.width, box.top + y / 140 * box.height]),
+      handles.map((box, n) => [box.left + box.width / 2, middle(box, [0, 0, 0, 12, 0, 0, -12, 0][n])])];
+  });
+  for (const n of [3, 6]) {
+    const [x, y] = dots[n];
+    const nearest = curve.reduce((best, point) => (Math.abs(point[0] - x) < Math.abs(best[0] - x) ? point : best));
+    assert.ok(Math.abs(nearest[1] - y) < 4, `band ${n} is at ${y}, and the curve at ${nearest[1]}`);
+  }
+});
+
+test('more settings are there for those who want them', async () => {
+  await tab('Voice');
+  const fast = slider('Reacts within');
+  assert.ok(!await fast.isVisible());
+  await button('More settings').click();
+  await fast.fill('20');
+  await slider('Follows within').fill('6');
+  await slider('Works above').fill('6500');
+  await text('6.5 kHz').waitFor();
+  const { comp, auto, ess } = (await settings()).effects.main;
+  assert.deepEqual([comp.attackMs, auto.seconds, ess.fromHz], [20, 6, 6500]);
+  await page.reload();
+  await tab('Voice');
+  await fast.waitFor();
+  await button('Fewer settings').click();
+  assert.ok(!await fast.isVisible());
+});
+
+test('voice profiles keep the effects under a name', async () => {
+  await tab('Voice');
+  await button('Voice profiles').click();
+  await item('Save as a new profile').click();
+  await page.getByRole('textbox', { name: 'Name' }).fill('Night');
+  await page.keyboard.press('Enter');
+  await button('Pop filter').click();
+  await button('Night').click();
+  await text('What you change now is saved in this profile.').waitFor();
+  await item('Save as a new profile').click();
+  await page.keyboard.press('Escape');
+  await button('Pop filter').click();
+  await button('De-esser').click();
+  await button('Voice 2').click();
+  await shoot('profiles');
+  await item('Night').click();
+  assert.deepEqual([await pressed('Pop filter'), await pressed('De-esser')], ['true', 'false']);
+
+  await tab('Settings');
+  await button('Add a hotkey').click();
+  await button('Use the voice profile Voice 2').click();
+  await page.keyboard.press('Control+Alt+KeyN');
+  assert.deepEqual((await settings()).hotkeys.at(-1), { does: 'voice', id: 2, keys: 'Ctrl+Alt+KeyN' });
+  await tab('Voice');
+  await button('Night').click();
+  await item('Delete this profile').click();
+  await button('Voice profiles').waitFor();
+  assert.deepEqual((await settings()).profiles.map(({ name }) => name), ['Voice 2']);
+});
+
+test('a key can open or close the mic', async () => {
+  await tab('Voice');
+  const key = page.locator('#pick-key');
+  assert.ok(!await key.isVisible());
+  await button('Push to talk').click();
+  await text('Until then, others always hear you.').waitFor();
+  await page.keyboard.press('Enter');
+  await text('Pick another key, because this one can’t be used alone.').waitFor();
+  await page.keyboard.press('v');
+  await text('Hold V to talk, in every app at once.').waitFor();
+  assert.deepEqual((await settings()).talk, { when: 'held', key: 'KeyV', holdMs: 200 });
+  assert.deepEqual((await called('pause_hotkeys')).map(({ paused }) => paused), [true, false]);
+  await text('Your mic is open').waitFor();
+  await page.evaluate(() => { window.fake.levels.open = false; });
+  await text('Your mic is closed').waitFor();
+  await shoot('push-to-talk');
+  await tab('Mixer');
+  await page.locator('.strip').first().getByText('Hold V to talk').waitFor();
+
+  // A button on the side of the mouse, which would go back a page otherwise.
+  await tab('Voice');
+  await key.click();
+  await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('mousedown', { button: 3, bubbles: true, cancelable: true })));
+  await text('Hold Mouse button 4 to talk').waitFor();
+  await button('Push to mute').click();
+  await text('Hold Mouse button 4 to mute').waitFor();
+  await button('Always').click();
+  assert.ok(!await key.isVisible());
+  // Escape keeps the old one.
+  await button('Push to talk').click();
+  await key.click();
+  await page.keyboard.press('Escape');
+  assert.equal((await settings()).talk.key, 'Mouse4');
+});
+
+test('the level of the mic is the one in Windows', async () => {
+  await tab('Voice');
+  const level = slider('Level of your mic');
+  assert.equal(await level.inputValue(), '80');
+  await text('Level of USB mic in Windows').waitFor();
+  await level.fill('55');
+  assert.deepEqual(await called('set_mic_level'), [{ level: 55 }]);
+  await page.evaluate(() => { window.fake.refuse = 'Windows didn’t change it.'; });
+  await level.fill('30');
+  await text('Windows didn’t change it.').waitFor();
+  await change((fake) => { fake.view.micLevel = null; });
+  assert.ok(!await level.isVisible(), 'without a real mic there is none');
+});
+
+/** Shows what the recording of a test is up to. */
+const trialIs = (state) => page.evaluate((state) => { window.fake.levels.trial = { effects: null, ...state }; }, state);
+
+test('clear voice sets the effects, and can be undone', async () => {
+  await tab('Voice');
+  await button('Clear voice').click();
+  await text('Talk now, the way you always do.').waitFor();
+  assert.deepEqual(await called('try_out'), [{ mix: null, tune: true }]);
+  const before = (await settings()).effects.main;
+  const effects = { ...before, noise: { on: true, strength: 60 }, comp: { ...before.comp, on: true, boostDb: 9 } };
+  await trialIs({ state: 'playing', done: 0.2, verdict: 'good', effects: ['main', effects] });
+  await text('Done. This is how others hear you now.').waitFor();
+  assert.deepEqual((await settings()).effects.main, effects);
+  await shoot('clear-voice');
+  // What somebody changes while it plays is there to stay.
+  await slider('Volume boost').fill('5');
+  await page.waitForTimeout(150);
+  assert.equal((await settings()).effects.main.comp.boostDb, 5);
+  await button('Undo').click();
+  assert.deepEqual((await settings()).effects.main, before);
+  await page.locator('#trial').waitFor({ state: 'hidden' });
+});
+
+test('a mic that is too loud can be turned down', async () => {
+  await tab('Voice');
+  await button('Clear voice').click();
+  await trialIs({ state: 'playing', done: 0.2, verdict: 'cracked' });
+  await text('Your mic itself is too loud, so your voice cracks.').waitFor();
+  await button('Turn my mic down').click();
+  await text('Talk now, the way you always do.').waitFor();
+  assert.deepEqual([(await called('turn_mic_down')).length, (await called('try_out')).length], [1, 2]);
+  await button('Close').click();
+
+  await change((fake) => { fake.warnings = [{ key: 'loud', kind: 'loud' }]; });
+  await page.locator('#notice').getByText('Your mic is too loud, so your voice cracks.').waitFor();
+  await shoot('mic-too-loud');
+  await button('Turn it down').click();
+  await page.locator('#notice').waitFor({ state: 'hidden' });
+});
+
+test('your voice plays with and without the effects', async () => {
+  await tab('Voice');
+  await button('Before and after').click();
+  assert.deepEqual(await called('try_out'), [{ mix: null, tune: false }]);
+  await trialIs({ state: 'playing', done: 0.4, verdict: 'good' });
+  await text('This is you, over and over.').waitFor();
+  assert.equal(await pressed('With effects'), 'true');
+  await button('Without').click();
+  assert.equal(await pressed('Without'), 'true');
+  assert.deepEqual(await called('play_plain'), [{ plain: true }]);
+  await shoot('before-and-after');
+  await button('Record again').click();
+  await trialIs({ state: 'playing', done: 0.1, verdict: 'good' });
+  await button('With effects').waitFor();
+  assert.equal(await pressed('With effects'), 'true', 'it starts with them again');
+  await page.keyboard.press('Escape');
+  await page.locator('#trial').waitFor({ state: 'hidden' });
 });
 
 test('any sound can go down while you talk', async () => {
@@ -458,7 +640,7 @@ test('a mix can be tested before others hear it', async () => {
   const trial = (state) => page.evaluate((state) => { window.fake.levels.trial = { mix: 'stream', ...state }; }, state);
   await button('Test your stream').click();
   await text('This records 5 seconds of what viewers get.').waitFor();
-  assert.deepEqual(await called('try_out'), [{ mix: 'stream' }]);
+  assert.deepEqual(await called('try_out'), [{ mix: 'stream', tune: false }]);
   await trial({ state: 'playing', done: 0.5 });
   await text('This is what viewers hear.').waitFor();
   await shoot('test');
@@ -475,12 +657,11 @@ test('a mix can be tested before others hear it', async () => {
 
   // Without headphones, only the result can be told.
   await change((fake) => { fake.settings.outputs[0] = null; });
-  await tab('Voice');
-  await button('Record a 5 second test').click();
-  await text('the way your friends').or(text('what your friends get')).waitFor();
+  await button('Test voice chat').click();
+  await text('what your friends get').waitFor();
   await trial({ state: 'playing', done: 0.5 });
   await text('To hear it, choose your headphones under You in the mixer.').waitFor();
-  assert.deepEqual((await called('try_out')).at(-1), { mix: 'voice' });
+  assert.deepEqual((await called('try_out')).at(-1), { mix: 'voice', tune: false });
 });
 
 // What is wrong outside

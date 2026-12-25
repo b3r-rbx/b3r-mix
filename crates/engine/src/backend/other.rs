@@ -15,6 +15,18 @@ pub fn capture(_: &Input, _: &Run, _: impl FnMut(&[Frame])) -> Result<(), Failur
     Err(Failure::Missing)
 }
 
+pub fn mic_level(_: DeviceRef) -> Result<u8, String> {
+    Ok(100)
+}
+
+pub fn set_mic_level(_: DeviceRef, _: u8) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn is_held(_: u16) -> bool {
+    false
+}
+
 pub fn turn_down(_: DeviceRef) -> Result<bool, String> {
     Ok(true)
 }

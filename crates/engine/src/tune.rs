@@ -30,10 +30,13 @@ pub fn tune(voice: &[Frame], changed: bool, before: &Cleanup) -> Cleanup {
     let (loud, pauses) = loudness(voice);
     effects.noise.on = !changed;
     effects.noise.strength = if loud - pauses < NOISY_DB { MOST } else { SOME };
+    effects.pop.on = !changed;
+    effects.ess.on = true;
     effects.eq.on = true;
+    effects.auto.on = true;
     effects.comp.on = true;
     effects.comp.boost_db = 0;
-    let (now, _) = loudness(&through(voice, &effects));
+    let (now, _) = loudness(&settled(voice, &effects));
     effects.comp.boost_db = (WANTED_DB - now).round().max(0.0) as u8;
     effects.limited()
 }
@@ -44,6 +47,11 @@ pub fn through(voice: &[Frame], effects: &Cleanup) -> Vec<Frame> {
     let mut out = voice.to_vec();
     out.chunks_mut(BLOCK).for_each(|block| chain.process(block, effects, false));
     out
+}
+
+/// The same, once the effects know the voice.
+pub fn settled(voice: &[Frame], effects: &Cleanup) -> Vec<Frame> {
+    through(&[voice, voice].concat(), effects).split_off(voice.len())
 }
 
 #[cfg(test)]
@@ -67,14 +75,14 @@ mod tests {
 
     #[test]
     fn every_voice_gets_equally_loud() {
-        for loud in [0.05, 0.1, 0.3, 1.0] {
+        for loud in [0.02, 0.05, 0.3, 1.0] {
             let voice = voice(loud, 0.0);
             // Its made-up sound isn't one that noise removal keeps.
             let effects = tune(&voice, true, &Cleanup::default());
-            let (after, _) = loudness(&through(&voice, &effects));
+            let (after, _) = loudness(&settled(&voice, &effects));
             assert!((after - WANTED_DB).abs() < 1.5, "{loud} gets to {after} dB with {effects:?}");
         }
-        assert_eq!(tune(&voice(0.002, 0.0), true, &Cleanup::default()).comp.boost_db, 18, "there is a limit");
+        assert_eq!(tune(&voice(0.001, 0.0), true, &Cleanup::default()).comp.boost_db, 18, "there is a limit");
     }
 
     #[test]

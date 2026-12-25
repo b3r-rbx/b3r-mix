@@ -1,9 +1,13 @@
-//! Mic cleanup: noise removal, then a gate, an equalizer and a compressor.
+//! The voice effects: noise removal, a pop filter, a gate, a de-esser, an equalizer, an
+//! automatic volume and a compressor.
 //!
 //! Every part can be switched while sound is playing, and so can all of them at once.
 //! Gains always glide to their new value, so nothing clicks.
 
+use super::auto::AutoVolume;
 use super::eq::EqState;
+use super::ess::DeEsser;
+use super::pop::PopFilter;
 use crate::model::{Cleanup, Compressor, Gate, Noise};
 use crate::{db_to_gain, frame_peak, gain_to_db, smoothing, Frame, BLOCK, SAMPLE_RATE};
 use nnnoiseless::DenoiseState;
@@ -12,8 +16,11 @@ use std::collections::VecDeque;
 #[derive(Default)]
 pub struct CleanupChain {
     noise: NoiseRemoval,
+    pop: PopFilter,
     gate: GateState,
+    ess: DeEsser,
     eq: EqState,
+    auto: AutoVolume,
     comp: CompressorState,
     /// 0 is with the effects, 1 is without.
     bypass: f32,
@@ -26,8 +33,11 @@ impl CleanupChain {
         let mut untouched = [[0.0; 2]; BLOCK];
         let untouched = &mut untouched[..frames.len()];
         self.noise.process(frames, untouched, &settings.noise);
+        self.pop.process(frames, &settings.pop);
         self.gate.process(frames, &settings.gate);
+        self.ess.process(frames, &settings.ess);
         self.eq.process(frames, &settings.eq);
+        self.auto.process(frames, &settings.auto, bypass);
         self.comp.process(frames, &settings.comp);
         let target = if bypass { 1.0 } else { 0.0 };
         for (frame, untouched) in frames.iter_mut().zip(untouched) {
@@ -138,7 +148,6 @@ impl Active {
     }
 }
 
-const GATE_HOLD: usize = SAMPLE_RATE as usize * 12 / 100;
 /// The mic has to get this much quieter than the opening level to close again,
 /// so that a voice near the limit doesn't flutter.
 const GATE_SLACK_DB: f32 = 5.0;
@@ -149,19 +158,11 @@ struct GateState {
     hold: usize,
     gain: f32,
     fall: f32,
-    attack: f32,
 }
 
 impl Default for GateState {
     fn default() -> Self {
-        Self {
-            level: 0.0,
-            open: false,
-            hold: 0,
-            gain: 1.0,
-            fall: 1.0 - smoothing(20.0),
-            attack: smoothing(2.0),
-        }
+        Self { level: 0.0, open: false, hold: 0, gain: 1.0, fall: 1.0 - smoothing(20.0) }
     }
 }
 
@@ -171,20 +172,22 @@ impl GateState {
         let closes = db_to_gain(settings.threshold_db as f32 - GATE_SLACK_DB);
         // A third of the time gets it 95% closed by the end.
         let release = smoothing(settings.release_ms as f32 / 3.0);
+        let attack = smoothing(settings.attack_ms as f32);
+        let hold = SAMPLE_RATE as usize * settings.hold_ms as usize / 1000;
         for frame in frames {
             self.level = frame_peak(*frame).max(self.level * self.fall);
             if self.level > opens {
                 self.open = true;
             }
             if self.level > closes && self.open {
-                self.hold = GATE_HOLD;
+                self.hold = hold;
             } else if self.hold > 0 {
                 self.hold -= 1;
             } else {
                 self.open = false;
             }
             if self.open || !settings.on {
-                self.gain += (1.0 - self.gain) * self.attack;
+                self.gain += (1.0 - self.gain) * attack;
             } else {
                 self.gain -= self.gain * release;
             }
@@ -199,20 +202,12 @@ const KNEE_DB: f32 = 8.0;
 struct CompressorState {
     reduction_db: f32,
     boost_db: f32,
-    attack: f32,
-    release: f32,
     glide: f32,
 }
 
 impl Default for CompressorState {
     fn default() -> Self {
-        Self {
-            reduction_db: 0.0,
-            boost_db: 0.0,
-            attack: smoothing(5.0),
-            release: smoothing(140.0),
-            glide: smoothing(30.0),
-        }
+        Self { reduction_db: 0.0, boost_db: 0.0, glide: smoothing(30.0) }
     }
 }
 
@@ -227,6 +222,7 @@ impl CompressorState {
         }
         let threshold = -14.0 - 18.0 * amount;
         let slope = 1.0 - 1.0 / (1.0 + 6.0 * amount);
+        let (attack, release) = (smoothing(settings.attack_ms as f32), smoothing(settings.release_ms as f32));
         for frame in frames {
             let over = gain_to_db(frame_peak(*frame)) - threshold;
             let wanted = slope
@@ -237,7 +233,7 @@ impl CompressorState {
                 } else {
                     (over + KNEE_DB / 2.0).powi(2) / (2.0 * KNEE_DB)
                 };
-            let speed = if wanted > self.reduction_db { self.attack } else { self.release };
+            let speed = if wanted > self.reduction_db { attack } else { release };
             self.reduction_db += (wanted - self.reduction_db) * speed;
             self.boost_db += (boost - self.boost_db) * self.glide;
             let gain = db_to_gain(self.boost_db - self.reduction_db);
@@ -250,7 +246,7 @@ impl CompressorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Equalizer;
+    use crate::model::{Auto, Equalizer, Ess, Pop};
     use crate::peak;
 
     fn off() -> Cleanup {
@@ -303,9 +299,12 @@ mod tests {
     fn a_bypass_gives_the_same_sound_at_the_same_time() {
         let settings = Cleanup {
             noise: Noise { on: true, strength: 100 },
-            gate: Gate { on: true, threshold_db: -10, release_ms: 50 },
-            eq: Equalizer { on: true, bass_db: 12, treble_db: -12, ..off().eq },
-            comp: Compressor { on: true, amount: 100, boost_db: 18 },
+            pop: Pop { on: true, strength: 100 },
+            gate: Gate { on: true, threshold_db: -10, release_ms: 50, ..off().gate },
+            ess: Ess { on: true, strength: 100, ..off().ess },
+            eq: Equalizer { on: true, bands: [12, 12, 0, 0, 0, 0, -12, -12], ..off().eq },
+            auto: Auto { on: true, ..off().auto },
+            comp: Compressor { on: true, amount: 100, boost_db: 18, ..off().comp },
             ..off()
         };
         let input = noise(0.1, 3.0);
@@ -378,7 +377,7 @@ mod tests {
     #[test]
     fn gate_silences_quiet_sound_and_passes_a_voice() {
         let mut settings = off();
-        settings.gate = Gate { on: true, threshold_db: -40, release_ms: 200 };
+        settings.gate = Gate { on: true, threshold_db: -40, release_ms: 200, ..off().gate };
         let mut chain = CleanupChain::default();
         let quiet = run(&mut chain, &sine(0.004, 1.0), &settings);
         assert!(peak(&quiet[40_000..]) < 1e-5);
@@ -391,7 +390,7 @@ mod tests {
     #[test]
     fn compressor_brings_loud_and_quiet_closer_and_can_boost() {
         let mut settings = off();
-        settings.comp = Compressor { on: true, amount: 60, boost_db: 6 };
+        settings.comp = Compressor { on: true, amount: 60, boost_db: 6, ..off().comp };
         let level = |amplitude| {
             let out = run(&mut CleanupChain::default(), &sine(amplitude, 1.0), &settings);
             gain_to_db(peak(&out[24_000..]))

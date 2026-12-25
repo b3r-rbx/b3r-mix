@@ -129,3 +129,10 @@ export const sortOf = (name) => name.replace(/ \(.*/, '');
 
 export const quoted = (name) => `“${clear(name)}”`;
 export const listed = (names) => names.join(', ').replace(/, ([^,]*)$/, ' and $1');
+
+/** What people call these keys, which have the names that browsers use. */
+export const keyNames = (keys) => keys.split('+')
+  .map((key) => key.replace(/^(Key|Digit)/, '').replace(/^Super$/, 'Win').replace(/^Numpad(?=.)/, 'Num ').replace(/^Arrow/, '')
+    .replace(/^(Shift|Control|Alt)(Left|Right)$/, (_, key, side) => `${side} ${key.replace('Control', 'Ctrl')}`)
+    .replace(/^Mouse3$/, 'Middle mouse button').replace(/^Mouse(?=\d)/, 'Mouse button '))
+  .join(' + ');

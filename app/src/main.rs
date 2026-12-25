@@ -8,7 +8,7 @@ mod store;
 mod update;
 
 use b3rmix_engine::cables::{self, Cable, CableError};
-use b3rmix_engine::engine::{self, put_volumes_back, running_copies, turn_down, Meters};
+use b3rmix_engine::engine::{self, mic_level, put_volumes_back, running_copies, turn_down, Meters};
 use b3rmix_engine::guide::Seen;
 use b3rmix_engine::model::{Action, OutputSlot};
 use mix::{Mix, View};
@@ -50,7 +50,14 @@ impl Shared {
         let unsure = self.lock().is_unsure_about_cables(&seen.list);
         let cables = unsure.then(cables::look);
         self.lock().see(seen, cables);
+        self.look_at_mic();
         Ok(())
+    }
+
+    fn look_at_mic(&self) {
+        let mic = self.lock().real_mic();
+        let level = mic.and_then(mic_level);
+        self.lock().set_mic_level(level);
     }
 }
 
@@ -136,7 +143,7 @@ fn fix_default(shared: State<Shared>, playback: bool) -> Result<View, String> {
 /// For a mic that is so loud that the voice cracks.
 #[tauri::command(async)]
 fn turn_mic_down(shared: State<Shared>) -> Result<View, String> {
-    let mic = shared.lock().mic_to_turn_down();
+    let mic = shared.lock().real_mic();
     if let Some(mic) = mic {
         turn_down(mic).map_err(noted)?;
         shared.lock().forget_cracks();
@@ -144,11 +151,30 @@ fn turn_mic_down(shared: State<Shared>) -> Result<View, String> {
     look(shared)
 }
 
+/// Changes how loud the mic is in Windows, for all apps.
 #[tauri::command(async)]
-fn try_out(shared: State<Shared>, mix: Option<OutputSlot>) -> Result<(), String> {
+fn set_mic_level(shared: State<Shared>, level: u8) -> Result<View, String> {
+    let mic = shared.lock().real_mic();
+    if let Some(mic) = mic {
+        engine::set_mic_level(mic, level).map_err(noted)?;
+    }
+    shared.look_at_mic();
+    let mut mix = shared.lock();
+    mix.forget_cracks();
+    Ok(mix.view())
+}
+
+#[tauri::command(async)]
+fn try_out(shared: State<Shared>, mix: Option<OutputSlot>, tune: bool) -> Result<(), String> {
     shared.look()?;
-    shared.lock().try_out(mix);
+    shared.lock().try_out(mix, tune);
     Ok(())
+}
+
+/// Plays the recording without the effects, to compare.
+#[tauri::command]
+fn play_plain(shared: State<Shared>, plain: bool) {
+    shared.lock().play_plain(plain);
 }
 
 #[tauri::command(async)]
@@ -325,7 +351,9 @@ fn main() {
             show_licences,
             fix_default,
             turn_mic_down,
+            set_mic_level,
             try_out,
+            play_plain,
             stop_trial,
             look_for_update,
             update_now,

@@ -1,6 +1,7 @@
 //! Brings settings from older versions up to date, before anything reads them.
 
 use super::{Hotkey, Input, Job, Mics, Settings, CHAT, GAME, MIC, MUSIC, REPLAY};
+use crate::dsp::eq::from_three;
 use serde_json::{json, Map, Value};
 
 pub fn is_older(saved: &Value) -> bool {
@@ -8,14 +9,31 @@ pub fn is_older(saved: &Value) -> bool {
     saved["presets"].is_object()
 }
 
-/// Settings from version 1.0 on stay as they are.
 pub fn bring_up_to_date(mut saved: Value) -> Value {
-    if !is_older(&saved) {
-        return saved;
+    if is_older(&saved) {
+        add_browser(&mut saved);
+        add_replay(&mut saved);
+        saved = free_the_channels(saved);
     }
-    add_browser(&mut saved);
-    add_replay(&mut saved);
-    free_the_channels(saved)
+    for mic in ["main", "backup"] {
+        if let Some(eq) = saved.pointer_mut(&format!("/effects/{mic}/eq")) {
+            add_bands(eq);
+        }
+    }
+    saved
+}
+
+/// Until version 1.1 the equalizer had three sliders.
+fn add_bands(eq: &mut Value) {
+    let db = |name: &str| eq[name].as_i64().map(|db| db.clamp(-12, 12) as i8);
+    match (db("bassDb"), db("middleDb"), db("trebleDb")) {
+        // Nobody ever used it, so it can start with what is usual now.
+        (Some(-2), Some(0), Some(3)) if eq["on"] == false => {}
+        (Some(bass), Some(middle), Some(treble)) => {
+            eq["bands"] = json!(from_three([bass, middle, treble]));
+        }
+        _ => {}
+    }
 }
 
 const SCENES: [&str; 4] = ["/live", "/presets/gaming", "/presets/streaming", "/presets/brb"];
@@ -227,6 +245,31 @@ mod tests {
         assert_eq!(new.muted, [GAME, CHAT, BROWSER].into());
         assert_eq!(new.channel(BROWSER).unwrap().from, Input::Browsers);
         assert_eq!(new.effects, Settings::from_json(OLD).unwrap().effects);
+    }
+
+    #[test]
+    fn effects_from_before_the_eight_bands_still_work() {
+        let mut old: Value = serde_json::from_str(&Settings::default().to_json()).unwrap();
+        old["effects"]["main"] = json!({
+            "noise": { "on": true, "strength": 70 },
+            "gate": { "on": true, "thresholdDb": -40, "releaseMs": 300 },
+            "eq": { "on": true, "lowCutHz": 90, "bassDb": 0, "middleDb": 0, "trebleDb": 6 },
+            "comp": { "on": true, "amount": 30, "boostDb": 7 },
+            "skipSounds": false,
+        });
+        for name in ["profiles", "profile", "talk"] {
+            old.as_object_mut().unwrap().remove(name);
+        }
+        let new = Settings::from_json(&old.to_string()).unwrap();
+        let usual = Settings::default();
+        let e = new.effects.main;
+        assert_eq!((e.noise.strength, e.gate.threshold_db, e.gate.release_ms), (70, -40, 300));
+        assert_eq!((e.gate.attack_ms, e.gate.hold_ms), (2, 120), "these were always the same");
+        assert_eq!((e.eq.on, e.eq.low_cut_hz), (true, 90));
+        assert!(e.eq.bands[..4].iter().all(|db| db.abs() <= 1) && e.eq.bands[7] >= 5, "{:?}", e.eq.bands);
+        assert_eq!((e.comp.amount, e.comp.boost_db, e.comp.attack_ms, e.comp.release_ms), (30, 7, 5, 140));
+        assert!(!e.pop.on && !e.ess.on && !e.auto.on && !e.skip_sounds, "nothing new starts by itself");
+        assert_eq!((new.talk, new.profiles, new.presets), (usual.talk, usual.profiles, usual.presets));
     }
 
     #[test]

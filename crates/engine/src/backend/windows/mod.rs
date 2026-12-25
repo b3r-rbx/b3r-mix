@@ -3,7 +3,7 @@ mod programs;
 mod volumes;
 
 pub use programs::installed;
-pub use volumes::{turn_down, Session, Sessions};
+pub use volumes::{mic_level, set_mic_level, turn_down, Session, Sessions};
 
 use super::{Failure, Run};
 use crate::apps::Process;
@@ -67,6 +67,13 @@ impl From<WasapiError> for Failure {
 
 /// Gets the calling thread ready for Windows audio calls and gives it the
 /// priority that Windows keeps for sound.
+/// Whether a key or mouse button is down right now, whatever program is in front.
+pub fn is_held(code: u16) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // SAFETY: it takes any number. The highest bit says that it's down.
+    unsafe { GetAsyncKeyState(code.into()) < 0 }
+}
+
 pub fn prepare_audio_thread() {
     use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
     let _ = wasapi::initialize_mta();

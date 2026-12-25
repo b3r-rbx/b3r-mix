@@ -3,6 +3,7 @@
 import { addCables, adding, allReady, cabled, names, problem as cableProblem, trouble } from './cables.js';
 import { useSwitches } from './controls.js';
 import { $, CROSS, el, icon, keyed, set, setText } from './dom.js';
+import { keyNames } from './known.js';
 import { act, channels, invoke, nameOfChannel, onChange, redraw, screen, view } from './state.js';
 import { openSetup } from './setup.js';
 
@@ -19,13 +20,13 @@ function labelOf({ does, channel, id }) {
     const known = channels().find((c) => c.id === channel);
     return known && `Mute ${nameOfChannel(known)}`;
   }
+  if (does === 'voice') {
+    const profile = view.settings.profiles.find((p) => p.id === id);
+    return profile && `Use the voice profile ${profile.name || 'No name'}`;
+  }
   const preset = view.settings.presets.find((p) => p.id === id);
   return preset && `Switch to ${preset.name || 'No name'}`;
 }
-
-const keyNames = (keys) => keys.split('+')
-  .map((key) => key.replace(/^(Key|Digit)/, '').replace(/^Super$/, 'Win').replace(/^Numpad(?=.)/, 'Num ').replace(/^Arrow/, ''))
-  .join(' + ');
 
 /** The one that waits for new keys, and what to say about them. */
 let recording = null;
@@ -108,6 +109,7 @@ function problemWith(hotkey) {
 const jobs = () => [
   ...channels().map(({ id }) => ({ does: 'mute', channel: id })), { does: 'mic' },
   ...view.settings.presets.map(({ id }) => ({ does: 'preset', id })),
+  ...view.settings.profiles.map(({ id }) => ({ does: 'voice', id })),
 ].filter((job) => labelOf(job) && !view.settings.hotkeys.some((hotkey) => idOf(hotkey) === idOf(job)));
 
 const jobList = keyed($('job-list'), (job) => ({

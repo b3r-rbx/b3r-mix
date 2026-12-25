@@ -17,26 +17,44 @@ pub(super) unsafe fn take(text: PWSTR) -> String {
     copy
 }
 
+/// Does something with the volume that Windows has for a mic, in all apps.
+fn with_mic<T: Send + 'static>(
+    mic: DeviceRef,
+    work: impl FnOnce(&IAudioEndpointVolume) -> Result<T> + Send + 'static,
+) -> std::result::Result<T, String> {
+    let open = move || unsafe {
+        let _ = wasapi::initialize_mta();
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        work(&all.GetDevice(&HSTRING::from(mic.id))?.Activate(CLSCTX_ALL, None)?)
+    };
+    // The caller's thread may belong to a window.
+    let done = std::thread::spawn(open).join().map_err(|_| "Windows stopped answering".to_string())?;
+    done.map_err(|e: windows::core::Error| e.message())
+}
+
+/// How loud a mic is in Windows, from 0 to 100, the way Windows shows it.
+pub fn mic_level(mic: DeviceRef) -> std::result::Result<u8, String> {
+    with_mic(mic, |volume| Ok((unsafe { volume.GetMasterVolumeLevelScalar()? } * 100.0).round() as u8))
+}
+
+pub fn set_mic_level(mic: DeviceRef, level: u8) -> std::result::Result<(), String> {
+    let level = level.min(100) as f32 / 100.0;
+    with_mic(mic, move |volume| unsafe { volume.SetMasterVolumeLevelScalar(level, std::ptr::null()) })
+}
+
 /// How far a mic goes down each time, in decibels.
 const LESS: f32 = 6.0;
 
-/// Makes a mic quieter in Windows, for all apps. Returns whether it could go down any more.
+/// Makes a mic quieter in Windows. Returns whether it could go down any more.
 pub fn turn_down(mic: DeviceRef) -> std::result::Result<bool, String> {
-    let turn = move || unsafe {
-        let _ = wasapi::initialize_mta();
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let volume: IAudioEndpointVolume =
-            all.GetDevice(&HSTRING::from(mic.id))?.Activate(CLSCTX_ALL, None)?;
+    with_mic(mic, |volume| unsafe {
         let (mut least, mut most, mut step) = (0.0, 0.0, 0.0);
         volume.GetVolumeRange(&mut least, &mut most, &mut step)?;
         let now = volume.GetMasterVolumeLevel()?;
         let less = (now - LESS).max(least);
         volume.SetMasterVolumeLevel(less, std::ptr::null())?;
         Ok(now - less > LESS / 2.0)
-    };
-    // The caller's thread may belong to a window.
-    let done = std::thread::spawn(turn).join().map_err(|_| "Windows stopped answering".to_string())?;
-    done.map_err(|e: windows::core::Error| e.message())
+    })
 }
 
 /// One app's sound on one device, with a volume of its own.

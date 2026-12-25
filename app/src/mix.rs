@@ -53,6 +53,9 @@ struct Now {
     guide: Guide,
     notice: Option<Notice>,
     update: News,
+    /// How loud the real mic is in Windows, from 0 to 100, and what it's called.
+    mic_level: Option<u8>,
+    real_mic: Option<String>,
 }
 
 /// The most important thing that's wrong in another app or in Windows.
@@ -75,6 +78,7 @@ pub struct Mix {
     voicemod_checked: Instant,
     seen: Seen,
     cables: Option<Cables>,
+    mic_level: Option<u8>,
     news: News,
     /// What the window knows by now.
     shown: Option<Now>,
@@ -102,6 +106,7 @@ impl Mix {
             voicemod_checked: Instant::now(),
             seen: Seen::default(),
             cables: None,
+            mic_level: None,
             news: News::default(),
             shown: None,
             views: 0,
@@ -136,6 +141,7 @@ impl Mix {
         let action = match job {
             Job::Mute { channel } => Action::ToggleMute { channel },
             Job::Preset { id } => Action::PickPreset { id },
+            Job::Voice { id } => Action::PickProfile { id },
             // Never to a mic that isn't there.
             Job::Mic if self.is_gone(self.other_mic()) => return,
             Job::Mic => Action::UseMic { mic: self.other_mic() },
@@ -161,15 +167,21 @@ impl Mix {
         self.engine.as_ref().map(Engine::meters).unwrap_or_default()
     }
 
-    /// Records what others get to hear and plays it back. Without a `mix`, it records the
-    /// mic alone and finds the effects that suit the voice.
-    pub fn try_out(&mut self, mix: Option<OutputSlot>) {
-        let subject = mix.map_or(Subject::Voice, |mix| {
+    /// Records what others get to hear and plays it back. Without a `mix`, it's the mic
+    /// alone, and with `tune` b3r Mix also finds the effects that suit the voice.
+    pub fn try_out(&mut self, mix: Option<OutputSlot>, tune: bool) {
+        let subject = mix.map_or(Subject::Voice { tune }, |mix| {
             let output = self.settings.outputs[mix as usize].as_ref();
             Subject::Mix { mix, cable: output.and_then(|output| setup::other_end(output, &self.seen.list)) }
         });
         if let Some(engine) = &mut self.engine {
             engine.try_out(subject);
+        }
+    }
+
+    pub fn play_plain(&self, plain: bool) {
+        if let Some(engine) = &self.engine {
+            engine.play_plain(plain);
         }
     }
 
@@ -209,8 +221,13 @@ impl Mix {
         best_default(&self.settings, &self.seen.list, playback)
     }
 
-    pub fn mic_to_turn_down(&self) -> Option<DeviceRef> {
-        setup::mic_to_turn_down(&self.settings, &self.seen.list)
+    /// The real mic, whose level is the one in Windows.
+    pub fn real_mic(&self) -> Option<DeviceRef> {
+        setup::real_mic(&self.settings, &self.seen.list)
+    }
+
+    pub fn set_mic_level(&mut self, level: Option<u8>) {
+        self.mic_level = level;
     }
 
     pub fn forget_cracks(&self) {
@@ -239,6 +256,8 @@ impl Mix {
             notice: self.notice(&guide),
             guide,
             update: self.news.clone(),
+            mic_level: self.mic_level,
+            real_mic: self.real_mic().map(|mic| mic.name),
         }
     }
 

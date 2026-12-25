@@ -1,6 +1,10 @@
+pub mod auto;
 pub mod cleanup;
 pub mod cracks;
 pub mod duck;
 pub mod eq;
+pub mod ess;
 pub mod limiter;
+pub mod pop;
 pub mod resample;
+pub mod shelf;

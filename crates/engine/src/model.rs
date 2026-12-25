@@ -74,50 +74,92 @@ const LONGEST_CHANNEL_NAME: usize = 14;
 const LONGEST_PRESET_NAME: usize = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Noise {
     pub on: bool,
     /// Percent of the noise removal that is mixed in.
     pub strength: u8,
 }
 
+/// Against the thump of a "p" or "b" that blows into the mic.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default)]
+pub struct Pop {
+    pub on: bool,
+    /// Percent, from the worst thumps to all of them.
+    pub strength: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Gate {
     pub on: bool,
     /// How loud the mic has to be before it opens.
     pub threshold_db: i8,
-    /// How long it takes to close again.
+    /// How long it takes to open, to stay open after a word, and to close again.
+    pub attack_ms: u8,
+    pub hold_ms: u16,
     pub release_ms: u16,
 }
 
+/// Against sharp "s" and "sh" sounds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
+pub struct Ess {
+    pub on: bool,
+    /// Percent, from the sharpest ones to all of them.
+    pub strength: u8,
+    /// Everything higher gets softer.
+    pub from_hz: u16,
+}
+
+/// How many bands the equalizer has.
+pub const BANDS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Equalizer {
+    pub on: bool,
+    /// Takes out everything deeper, such as rumble. 0 is off.
+    pub low_cut_hz: u8,
+    /// From deep to high, each changed by up to 12 dB.
+    pub bands: [i8; BANDS],
+}
+
+/// Keeps the voice equally loud all the time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Auto {
+    pub on: bool,
+    pub loudness_db: i8,
+    /// A quiet voice gets louder by up to this much.
+    pub most_db: u8,
+    /// How long it takes to follow a voice.
+    pub seconds: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Compressor {
     pub on: bool,
     /// Percent, from barely noticeable to very even.
     pub amount: u8,
     pub boost_db: u8,
+    /// How fast it turns down what's loud, and lets go again.
+    pub attack_ms: u8,
+    pub release_ms: u16,
 }
 
-/// Every part is changed by up to 12 dB.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Equalizer {
-    pub on: bool,
-    /// Takes out everything deeper, such as rumble. 0 is off.
-    pub low_cut_hz: u8,
-    pub bass_db: i8,
-    pub middle_db: i8,
-    pub treble_db: i8,
-}
-
-/// The voice effects.
+/// The voice effects, in the order the voice goes through them.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Cleanup {
     pub noise: Noise,
+    pub pop: Pop,
     pub gate: Gate,
+    pub ess: Ess,
     pub eq: Equalizer,
+    pub auto: Auto,
     pub comp: Compressor,
     /// Whether they pause while Voicemod plays a sound into its mic.
     pub skip_sounds: bool,
@@ -129,26 +171,49 @@ impl Default for Cleanup {
     }
 }
 
+/// A part is the way it is in [`Cleanup::OFF`] if nobody changed it.
+macro_rules! usual {
+    ($($part:ident: $kind:ty),*) => {
+        $(impl Default for $kind {
+            fn default() -> Self {
+                Cleanup::OFF.$part
+            }
+        })*
+    };
+}
+usual!(noise: Noise, pop: Pop, gate: Gate, ess: Ess, eq: Equalizer, auto: Auto, comp: Compressor);
+
 impl Cleanup {
     /// The values are a good start for when a part is switched on.
     const OFF: Cleanup = Cleanup {
         noise: Noise { on: false, strength: 85 },
-        gate: Gate { on: false, threshold_db: -45, release_ms: 250 },
-        eq: Equalizer { on: false, low_cut_hz: 80, bass_db: -2, middle_db: 0, treble_db: 3 },
-        comp: Compressor { on: false, amount: 50, boost_db: 4 },
+        pop: Pop { on: false, strength: 60 },
+        gate: Gate { on: false, threshold_db: -45, attack_ms: 2, hold_ms: 120, release_ms: 250 },
+        ess: Ess { on: false, strength: 50, from_hz: 5000 },
+        eq: Equalizer { on: false, low_cut_hz: 80, bands: [-3, -2, -3, -1, 0, 2, 4, 3] },
+        auto: Auto { on: false, loudness_db: -20, most_db: 15, seconds: 3 },
+        comp: Compressor { on: false, amount: 50, boost_db: 4, attack_ms: 5, release_ms: 140 },
         skip_sounds: true,
     };
 
     pub(crate) fn limited(mut self) -> Self {
         self.noise.strength = self.noise.strength.min(100);
         self.gate.threshold_db = self.gate.threshold_db.clamp(-70, -10);
+        self.gate.attack_ms = self.gate.attack_ms.clamp(1, 50);
+        self.gate.hold_ms = self.gate.hold_ms.min(1000);
         self.gate.release_ms = self.gate.release_ms.clamp(50, 1000);
+        self.pop.strength = self.pop.strength.min(100);
+        self.ess.strength = self.ess.strength.min(100);
+        self.ess.from_hz = self.ess.from_hz.clamp(3000, 9000);
         self.eq.low_cut_hz = self.eq.low_cut_hz.min(200);
-        for db in [&mut self.eq.bass_db, &mut self.eq.middle_db, &mut self.eq.treble_db] {
-            *db = (*db).clamp(-12, 12);
-        }
+        self.eq.bands = self.eq.bands.map(|db| db.clamp(-12, 12));
+        self.auto.loudness_db = self.auto.loudness_db.clamp(-30, -10);
+        self.auto.most_db = self.auto.most_db.min(30);
+        self.auto.seconds = self.auto.seconds.clamp(1, 10);
         self.comp.amount = self.comp.amount.min(100);
         self.comp.boost_db = self.comp.boost_db.min(18);
+        self.comp.attack_ms = self.comp.attack_ms.clamp(1, 50);
+        self.comp.release_ms = self.comp.release_ms.clamp(20, 1000);
         self
     }
 }
@@ -189,6 +254,49 @@ impl<T: Default> Mics<T> {
     }
 }
 
+/// The voice effects under a name, to switch between them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: u32,
+    pub name: String,
+    pub effects: Cleanup,
+}
+
+/// When others hear the mic, if it isn't muted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum When {
+    #[default]
+    Always,
+    /// Push to talk.
+    Held,
+    /// Push to mute.
+    Unheld,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Talk {
+    pub when: When,
+    /// One key such as `KeyV`, or a mouse button such as `Mouse4`. Empty until there is one.
+    pub key: String,
+    /// How long the mic stays open after the key, so that no word is cut off.
+    pub hold_ms: u16,
+}
+
+impl Default for Talk {
+    fn default() -> Self {
+        Self { when: When::Always, key: String::new(), hold_ms: 200 }
+    }
+}
+
+impl Talk {
+    /// Whether the key counts.
+    pub fn needs_key(&self) -> bool {
+        self.when != When::Always && !self.key.is_empty()
+    }
+}
+
 /// Lowers other sounds while you talk.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Duck {
@@ -209,6 +317,10 @@ pub enum Job {
     /// Goes from one mic to the other.
     Mic,
     Preset {
+        id: u32,
+    },
+    /// Uses the voice effects of a [`Profile`] for the mic in use.
+    Voice {
         id: u32,
     },
 }
@@ -337,6 +449,10 @@ pub struct Settings {
     pub mics: Mics<Option<DeviceRef>>,
     pub source: MicSource,
     pub effects: Mics<Cleanup>,
+    pub profiles: Vec<Profile>,
+    /// The profile that a mic uses. It changes along with the effects of that mic.
+    pub profile: Mics<Option<u32>>,
+    pub talk: Talk,
     pub channels: Vec<Channel>,
     /// There's always at least one.
     pub presets: Vec<Preset>,
@@ -402,6 +518,9 @@ impl Default for Settings {
                 main: Cleanup::OFF,
                 backup: Cleanup { noise: Noise { on: true, ..Cleanup::OFF.noise }, ..Cleanup::OFF },
             },
+            profiles: Vec::new(),
+            profile: Mics::default(),
+            talk: Talk::default(),
             channels: vec![
                 channel(GAME, "Game", Input::Others),
                 channel(CHAT, "Chat", Input::app("Discord.exe", "Discord")),
@@ -486,6 +605,23 @@ pub enum Action {
     SetEffects {
         mic: MicSource,
         effects: Cleanup,
+    },
+    /// Keeps the effects of the mic in use as a new profile.
+    AddProfile {
+        name: String,
+    },
+    PickProfile {
+        id: u32,
+    },
+    RenameProfile {
+        id: u32,
+        name: String,
+    },
+    RemoveProfile {
+        id: u32,
+    },
+    SetTalk {
+        talk: Talk,
     },
     SetDuck {
         duck: Duck,
@@ -579,7 +715,44 @@ impl Settings {
                     self.source = mic;
                 }
             }
-            Action::SetEffects { mic, effects } => *self.effects.get_mut(mic) = effects.limited(),
+            Action::SetEffects { mic, effects } => {
+                let effects = effects.limited();
+                *self.effects.get_mut(mic) = effects;
+                let Some(id) = *self.profile.get(mic) else { return };
+                if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
+                    profile.effects = effects;
+                }
+                // The other mic can use the same one.
+                for mic in [MicSource::Main, MicSource::Backup] {
+                    if *self.profile.get(mic) == Some(id) {
+                        *self.effects.get_mut(mic) = effects;
+                    }
+                }
+            }
+            Action::AddProfile { name } => {
+                let id = self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+                let effects = *self.effects.get(self.source);
+                self.profiles.push(Profile { id, name: shortened(&name, LONGEST_PRESET_NAME), effects });
+                *self.profile.get_mut(self.source) = Some(id);
+            }
+            Action::PickProfile { id } => {
+                if let Some(profile) = self.profiles.iter().find(|p| p.id == id) {
+                    *self.effects.get_mut(self.source) = profile.effects;
+                    *self.profile.get_mut(self.source) = Some(id);
+                }
+            }
+            Action::RenameProfile { id, name } => {
+                if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
+                    profile.name = shortened(&name, LONGEST_PRESET_NAME);
+                }
+            }
+            // The mics go on sounding the way they do.
+            Action::RemoveProfile { id } => {
+                self.profiles.retain(|p| p.id != id);
+                self.hotkeys.retain(|h| h.job != Job::Voice { id });
+                self.forget_missing_profiles();
+            }
+            Action::SetTalk { talk } => self.talk = Talk { hold_ms: talk.hold_ms.min(1000), ..talk },
             Action::SetDuck { duck } => {
                 let mut channels = duck.channels;
                 channels.retain(|id| *id != MIC && self.has(*id));
@@ -685,10 +858,17 @@ impl Settings {
         if device.is_some() && self.mics.get(other) == &device {
             self.mics.swap();
             self.effects.swap();
+            self.profile.swap();
         }
         *self.mics.get_mut(mic) = device;
         if self.mics.backup.is_none() {
             self.source = MicSource::Main;
+        }
+    }
+
+    fn forget_missing_profiles(&mut self) {
+        for mic in [&mut self.profile.main, &mut self.profile.backup] {
+            *mic = mic.filter(|id| self.profiles.iter().any(|p| p.id == *id));
         }
     }
 
@@ -726,6 +906,7 @@ impl Settings {
             Job::Mute { channel } => self.has(channel),
             Job::Mic => self.mics.backup.is_some(),
             Job::Preset { id } => self.presets.iter().any(|p| p.id == id),
+            Job::Voice { id } => self.profiles.iter().any(|p| p.id == id),
         }
     }
 
@@ -812,9 +993,13 @@ impl Settings {
         if self.mics.backup.is_none() {
             self.source = MicSource::Main;
         }
+        let mut voices = BTreeSet::new();
+        self.profiles.retain(|p| voices.insert(p.id));
+        self.forget_missing_profiles();
         let is_known = |h: &Hotkey| match h.job {
             Job::Mute { channel } => ids.contains(&channel),
             Job::Preset { id } => known.contains(&id),
+            Job::Voice { id } => voices.contains(&id),
             Job::Mic => true,
         };
         self.hotkeys.retain(is_known);
@@ -882,6 +1067,52 @@ mod tests {
         assert_eq!(s.presets.len(), 1);
         assert_eq!((s.preset, s.saved().id), (STREAMING, STREAMING));
         assert!(!s.hotkeys.iter().any(|h| h.job == Job::Preset { id: 4 }));
+    }
+
+    #[test]
+    fn a_profile_follows_the_effects_of_the_mics_that_use_it() {
+        let mut s = settings();
+        s.mics.backup = Some(device("other mic"));
+        let with = |strength| Cleanup { noise: Noise { on: true, strength }, ..Cleanup::default() };
+        let set =
+            |s: &mut Settings, mic, strength| s.apply(Action::SetEffects { mic, effects: with(strength) });
+        set(&mut s, MicSource::Main, 10);
+        s.apply(Action::AddProfile { name: "Night".into() });
+        set(&mut s, MicSource::Main, 20);
+        s.apply(Action::AddProfile { name: "Loud".into() });
+        set(&mut s, MicSource::Main, 30);
+        assert_eq!(s.profiles.iter().map(|p| p.effects.noise.strength).collect::<Vec<_>>(), [20, 30]);
+
+        // The backup mic has its own, until it uses the same one.
+        s.apply(Action::UseMic { mic: MicSource::Backup });
+        set(&mut s, MicSource::Backup, 40);
+        assert_eq!(s.effects.main, with(30));
+        s.apply(Action::PickProfile { id: 2 });
+        assert_eq!(s.effects.backup, with(30));
+        set(&mut s, MicSource::Backup, 50);
+        assert_eq!((s.effects.main, s.profiles[1].effects), (with(50), with(50)));
+
+        s.apply(Action::SetHotkey { job: Job::Voice { id: 2 }, keys: "Ctrl+Alt+KeyN".into() });
+        assert!(s.can_do(Job::Voice { id: 2 }));
+        assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
+        s.apply(Action::RemoveProfile { id: 2 });
+        assert_eq!((s.profile.main, s.profile.backup), (None, None));
+        assert_eq!(s.effects.main, with(50), "the sound stays");
+        assert!(!s.hotkeys.iter().any(|h| h.job == Job::Voice { id: 2 }));
+        s.apply(Action::PickProfile { id: 2 });
+        assert_eq!(s.profile.backup, None, "there is no such profile");
+    }
+
+    #[test]
+    fn push_to_talk_needs_a_key() {
+        let mut s = settings();
+        let talk = |when, key: &str| Talk { when, key: key.into(), hold_ms: 5000 };
+        s.apply(Action::SetTalk { talk: talk(When::Held, "") });
+        assert!(!s.talk.needs_key());
+        s.apply(Action::SetTalk { talk: talk(When::Held, "KeyV") });
+        assert!(s.talk.needs_key() && s.talk.hold_ms == 1000);
+        s.apply(Action::SetTalk { talk: talk(When::Always, "KeyV") });
+        assert!(!s.talk.needs_key());
     }
 
     #[test]
@@ -975,7 +1206,7 @@ mod tests {
     fn effects_are_kept_apart_for_each_mic() {
         let mut s = settings();
         let mut effects = s.effects.main;
-        effects.gate = Gate { on: true, threshold_db: -30, release_ms: 5000 };
+        effects.gate = Gate { on: true, threshold_db: -30, release_ms: 5000, ..Gate::default() };
         s.apply(Action::SetEffects { mic: MicSource::Main, effects });
         assert!(!s.changed(), "they don't belong to a preset");
         assert_eq!(s.effects.main.gate.release_ms, 1000, "kept within range");

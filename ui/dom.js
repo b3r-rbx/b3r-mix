@@ -58,7 +58,7 @@ export function keyed(box, make, keyOf = (item) => item.key) {
     parts = next;
     items.forEach((item) => next.get(keyOf(item)).show?.(item));
   };
-  return { show, all: () => [...parts.values()] };
+  return { box, show, all: () => [...parts.values()] };
 }
 
 /** Buttons next to each other, one of which is on. */

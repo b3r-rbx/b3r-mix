@@ -4,7 +4,7 @@
   /** Below zero it's off, and this loud once it's switched on. */
   const row = (...volumes) => volumes.map((vol) => ({ on: vol > 0, vol: Math.abs(vol) }));
   const NEW = row(80, -60, -40);
-  const effects = (noise) => ({ noise: { on: noise, strength: 85 }, gate: { on: false, thresholdDb: -45, releaseMs: 250 }, eq: { on: false, lowCutHz: 80, bassDb: -2, middleDb: 0, trebleDb: 3 }, comp: { on: false, amount: 50, boostDb: 4 }, skipSounds: true });
+  const effects = (noise) => ({ noise: { on: noise, strength: 85 }, pop: { on: false, strength: 60 }, gate: { on: false, thresholdDb: -45, attackMs: 2, holdMs: 120, releaseMs: 250 }, ess: { on: false, strength: 50, fromHz: 5000 }, eq: { on: false, lowCutHz: 80, bands: [-3, -2, -3, -1, 0, 2, 4, 3] }, auto: { on: false, loudnessDb: -20, mostDb: 15, seconds: 3 }, comp: { on: false, amount: 50, boostDb: 4, attackMs: 5, releaseMs: 140 }, skipSounds: true });
   const app = (exe, name) => ({ kind: 'app', exe, name });
   const mix = (...rows) => Object.fromEntries(rows.map((volumes, id) => [id, row(...volumes)]));
   const device = (name) => ({ id: name, name });
@@ -16,6 +16,7 @@
     mics: { main: device('Microphone (USB mic)'), backup: device('Microphone (Headset mic)') },
     source: 'main',
     effects: { main: effects(false), backup: effects(true) },
+    profiles: [], profile: { main: null, backup: null }, talk: { when: 'always', key: '', holdMs: 200 },
     channels: [
       { id: 1, name: 'Game', from: { kind: 'others' } }, { id: 2, name: 'Chat', from: app('Discord.exe', 'Discord') },
       { id: 3, name: 'Music', from: app('Spotify.exe', 'Spotify') }, { id: 4, name: 'Browser', from: { kind: 'browsers' } },
@@ -39,7 +40,7 @@
     calls: [],
     /** What `installed` finds. */
     programs: ['Discord', 'Spotify', 'Roblox Player', 'OBS Studio (64bit)', 'NVIDIA App', 'Steam', 'VLC media player'],
-    levels: { inputs: [0.3, 0.2, ...none.slice(2)], channels: [0.3, 0.25, 0.1, 0.05, 0.15, ...none.slice(6)], outputs: [0.2, 0.35, 0.3, 0.3], ducked: false, paused: false, trial: null },
+    levels: { inputs: [0.3, 0.2, ...none.slice(2)], channels: [0.3, 0.25, 0.1, 0.05, 0.15, ...none.slice(6)], outputs: [0.2, 0.35, 0.3, 0.3], ducked: false, paused: false, open: true, trial: null },
     /** Why commands that change something in Windows fail, if they should. */
     refuse: null,
     /** What's wrong, the most important first, with a key each. */
@@ -48,7 +49,7 @@
     status: {},
     removed: null,
     view: {
-      version: '1.0.0', loops: [false, false, false, false], takenHotkeys: [], micLost: false, hasSpareMic: true, update: { state: 'newest' },
+      version: '1.0.0', loops: [false, false, false, false], takenHotkeys: [], micLost: false, hasSpareMic: true, micLevel: 80, realMic: 'Microphone (USB mic)', update: { state: 'newest' },
       devices: {
         recording: [info(settings.mics.main, true), info(settings.mics.backup), info(device('Microphone (Voicemod Virtual Audio Device (WDM))')), ...settings.outputs.slice(1).map((d) => info(d))],
         playback: [info(settings.outputs[0], true), info(device('Speakers (Realtek Audio)')), ...settings.outputs.slice(1).map((d) => info(d))],
@@ -129,7 +130,26 @@
       if (!mics.backup) settings.source = 'main';
     },
     useMic: ({ mic }) => { settings.source = mic; fake.view.micLost = false; },
-    setEffects: ({ mic, effects }) => { settings.effects[mic] = effects; },
+    setEffects: ({ mic, effects }) => {
+      settings.effects[mic] = effects;
+      const profile = settings.profiles.find((p) => p.id === settings.profile[mic]);
+      if (profile) profile.effects = copy(effects);
+    },
+    addProfile: ({ name }) => {
+      const id = Math.max(0, ...settings.profiles.map((p) => p.id)) + 1;
+      settings.profiles.push({ id, name, effects: copy(settings.effects[settings.source]) });
+      settings.profile[settings.source] = id;
+    },
+    pickProfile: ({ id }) => {
+      settings.effects[settings.source] = copy(settings.profiles.find((p) => p.id === id).effects);
+      settings.profile[settings.source] = id;
+    },
+    renameProfile: ({ id, name }) => { settings.profiles.find((p) => p.id === id).name = name; },
+    removeProfile: ({ id }) => {
+      settings.profiles = settings.profiles.filter((p) => p.id !== id);
+      for (const mic of ['main', 'backup']) if (settings.profile[mic] === id) settings.profile[mic] = null;
+    },
+    setTalk: ({ talk }) => { settings.talk = talk; },
     setDuck: ({ duck }) => { settings.duck = duck; },
     setOutput: ({ slot, device }) => { settings.outputs[slots.indexOf(slot)] = device; },
     setUse: ({ slot, on }) => { settings.uses[slot] = on; },
@@ -178,7 +198,13 @@
       fake.warnings = fake.warnings.filter(({ kind }) => kind !== 'loud');
       return snapshot();
     },
-    try_out: ({ mix }) => { fake.levels.trial = { state: 'recording', done: 0, effects: null }; },
+    set_mic_level: ({ level }) => {
+      if (fake.refuse) throw fake.refuse;
+      fake.view.micLevel = level;
+      return snapshot();
+    },
+    play_plain: () => null,
+    try_out: () => { fake.levels.trial = { state: 'recording', done: 0, effects: null }; },
     stop_trial: () => { fake.levels.trial = null; },
     look_for_update: () => { fake.view.update = { state: 'ready', version: '1.0.1' }; return snapshot(); },
     update_now: () => { if (fake.refuse) throw fake.refuse; },

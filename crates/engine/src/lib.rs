@@ -9,6 +9,7 @@ pub mod cables;
 pub mod dsp;
 pub mod engine;
 pub mod guide;
+pub mod keys;
 pub mod level;
 mod listeners;
 pub mod mixer;

@@ -37,8 +37,8 @@ pub fn own_mic(settings: &Settings, list: &DeviceList) -> Option<DeviceRef> {
     real.find_map(|mic| here(mic, &list.recording)).or_else(|| real_device(&list.recording))
 }
 
-/// The mic to turn down if a voice is too loud.
-pub fn mic_to_turn_down(settings: &Settings, list: &DeviceList) -> Option<DeviceRef> {
+/// The mic that somebody talks into, whose level in Windows counts.
+pub fn real_mic(settings: &Settings, list: &DeviceList) -> Option<DeviceRef> {
     let in_use = settings.mics.get(settings.source).as_ref().filter(|mic| !is_virtual(&mic.name));
     in_use.and_then(|mic| here(mic, &list.recording)).or_else(|| own_mic(settings, list))
 }

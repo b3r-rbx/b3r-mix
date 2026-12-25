@@ -7,9 +7,10 @@
 
 use crate::backend::{self, Run};
 use crate::dsp::cracks::{Cracks, Health};
+use crate::keys;
 use crate::listeners::{self, Statuses};
-use crate::mixer::{Mixer, SILENCE};
-use crate::model::{DeviceRef, Input, MicSource, Settings, CHANNELS, INPUTS, OUTPUTS};
+use crate::mixer::{Mixer, Moment, SILENCE};
+use crate::model::{DeviceRef, Input, MicSource, Settings, Talk, When, CHANNELS, INPUTS, OUTPUTS};
 use crate::puller::Puller;
 use crate::ring::Ring;
 use crate::setup::is_virtual;
@@ -85,11 +86,23 @@ pub struct Meters {
     pub ducked: bool,
     /// Whether the voice effects pause, because Voicemod plays a sound.
     pub paused: bool,
+    /// Whether the key lets others hear the mic now.
+    pub open: bool,
     pub trial: Option<trial::Report>,
 }
 
 pub fn list_devices() -> Result<DeviceList, String> {
     backend::list_devices()
+}
+
+/// How loud a mic is in Windows, from 0 to 100.
+pub fn mic_level(mic: DeviceRef) -> Option<u8> {
+    backend::mic_level(mic).ok()
+}
+
+pub fn set_mic_level(mic: DeviceRef, level: u8) -> Result<(), String> {
+    backend::set_mic_level(mic, level)
+        .map_err(|e| format!("Windows didn’t change the level of your mic: {e}"))
 }
 
 /// Makes a mic quieter in Windows, because it is too loud for itself.
@@ -153,6 +166,10 @@ pub(crate) struct Shared {
     duck_gain: AtomicU32,
     /// Lets the mic in use through without its effects.
     pub pause_effects: AtomicBool,
+    /// Whether the key lets others hear the mic.
+    open: AtomicBool,
+    /// Lets the recording of a test through without the effects.
+    pub plain: AtomicBool,
     /// Where a copy of one mix or mic goes while it's tested.
     pub tap: Mutex<Option<(Tap, Arc<Ring>)>>,
     /// Whether the mics are too loud for themselves.
@@ -202,6 +219,8 @@ impl Engine {
             ducked: AtomicBool::new(false),
             duck_gain: AtomicU32::new(1f32.to_bits()),
             pause_effects: AtomicBool::new(false),
+            open: AtomicBool::new(true),
+            plain: AtomicBool::new(false),
             tap: Mutex::default(),
             mics: Arc::default(),
             playback: Ring::default(),
@@ -303,6 +322,7 @@ impl Engine {
             outputs: std::array::from_fn(|i| s.output_peaks[i].take()),
             ducked: s.ducked.load(Ordering::Relaxed),
             paused: s.pause_effects.load(Ordering::Relaxed),
+            open: s.open.load(Ordering::Relaxed),
             trial: self.trial.as_ref().map(Trial::report),
         }
     }
@@ -321,7 +341,13 @@ impl Engine {
     pub fn try_out(&mut self, subject: Subject) {
         // The one before has to stop first.
         self.trial = None;
+        self.play_plain(false);
         self.trial = Some(Trial::start(self.shared.clone(), subject));
+    }
+
+    /// Whether the recording that plays goes without the effects, to compare.
+    pub fn play_plain(&self, plain: bool) {
+        self.shared.plain.store(plain, Ordering::Relaxed);
     }
 
     pub fn stop_trial(&mut self) {
@@ -341,6 +367,30 @@ impl Drop for Engine {
     }
 }
 
+/// Watches the key for push to talk or push to mute.
+#[derive(Default)]
+struct TalkKey {
+    /// When it was held last.
+    held: Option<Instant>,
+}
+
+impl TalkKey {
+    fn is_open(&mut self, talk: &Talk, is_held: impl Fn(u16) -> bool) -> bool {
+        let Some(code) = keys::code(&talk.key).filter(|_| talk.needs_key()) else { return true };
+        let held = is_held(code);
+        if held {
+            self.held = Some(Instant::now());
+        }
+        match talk.when {
+            When::Always => true,
+            When::Held => {
+                held || self.held.is_some_and(|at| at.elapsed() < Duration::from_millis(talk.hold_ms.into()))
+            }
+            When::Unheld => !held,
+        }
+    }
+}
+
 fn mix_forever(shared: &Shared) {
     backend::prepare_audio_thread();
     let mut mixer = Mixer::default();
@@ -350,6 +400,7 @@ fn mix_forever(shared: &Shared) {
     let mut playback = Vec::with_capacity(BLOCK);
     let mut for_you;
     let mut settings = lock(&shared.settings).clone();
+    let mut key = TalkKey::default();
     let mut due = Instant::now();
 
     while !shared.stop.load(Ordering::Relaxed) {
@@ -375,8 +426,10 @@ fn mix_forever(shared: &Shared) {
         shared.playback.pop_into(&mut playback, BLOCK);
         for_you = SILENCE;
         for_you[..playback.len()].copy_from_slice(&playback);
-        let paused = shared.pause_effects.load(Ordering::Relaxed);
-        let levels = mixer.process(&inputs, &for_you, &settings, paused, &mut outputs);
+        let open = key.is_open(&settings.talk, backend::is_held);
+        shared.open.store(open, Ordering::Relaxed);
+        let now = Moment { bypass: shared.pause_effects.load(Ordering::Relaxed), open };
+        let levels = mixer.process(&inputs, &for_you, &settings, now, &mut outputs);
         for (ring, block) in shared.outputs.iter().zip(&outputs) {
             ring.push(block);
         }
@@ -511,6 +564,23 @@ mod tests {
         assert_eq!(engine.status().inputs[0], StreamStatus::Off);
         assert_eq!(engine.status().outputs[1], StreamStatus::Missing);
         drop(engine);
+    }
+
+    #[test]
+    fn a_key_opens_or_closes_the_mic() {
+        let talk = |when, hold_ms| Talk { when, key: "KeyV".into(), hold_ms };
+        let (held, free) = (|code| code == 0x56, |_| false);
+        let mut key = TalkKey::default();
+        assert!(!key.is_open(&talk(When::Held, 60), free));
+        assert!(key.is_open(&talk(When::Held, 60), held));
+        assert!(key.is_open(&talk(When::Held, 60), free), "the last word still gets through");
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(!key.is_open(&talk(When::Held, 60), free));
+        assert!(!key.is_open(&talk(When::Unheld, 60), held));
+        assert!(key.is_open(&talk(When::Unheld, 60), free));
+        assert!(key.is_open(&talk(When::Always, 60), free));
+        let without = Talk { key: String::new(), ..talk(When::Held, 60) };
+        assert!(key.is_open(&without, free), "nobody is silent without a way to talk");
     }
 
     #[test]
