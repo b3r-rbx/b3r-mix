@@ -6,14 +6,17 @@ use crate::apps::Process;
 use crate::engine::DeviceList;
 use crate::model::{DeviceRef, Input};
 use crate::puller::Puller;
-use crate::ring::Ring;
 use crate::Frame;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-pub fn capture(_: &Input, _: &Ring, _: &Run) -> Result<(), Failure> {
+pub fn capture(_: &Input, _: &Run, _: impl FnMut(&[Frame])) -> Result<(), Failure> {
     Err(Failure::Missing)
+}
+
+pub fn turn_down(_: DeviceRef) -> Result<bool, String> {
+    Ok(true)
 }
 
 pub fn render(_: &DeviceRef, _: &mut Puller, _: &Run) -> Result<(), Failure> {

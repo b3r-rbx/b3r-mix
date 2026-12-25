@@ -14,7 +14,7 @@ pub(crate) fn is_virtual(name: &str) -> bool {
     has_word(name, &VIRTUAL) || is_voice_changer(name)
 }
 
-fn is_voice_changer(name: &str) -> bool {
+pub(crate) fn is_voice_changer(name: &str) -> bool {
     has_word(name, &VOICE_CHANGERS)
 }
 
@@ -35,6 +35,12 @@ pub fn own_mic(settings: &Settings, list: &DeviceList) -> Option<DeviceRef> {
     let chosen = [&settings.mics.main, &settings.mics.backup].into_iter().flatten();
     let mut real = chosen.filter(|mic| !is_virtual(&mic.name));
     real.find_map(|mic| here(mic, &list.recording)).or_else(|| real_device(&list.recording))
+}
+
+/// The mic to turn down if a voice is too loud.
+pub fn mic_to_turn_down(settings: &Settings, list: &DeviceList) -> Option<DeviceRef> {
+    let in_use = settings.mics.get(settings.source).as_ref().filter(|mic| !is_virtual(&mic.name));
+    in_use.and_then(|mic| here(mic, &list.recording)).or_else(|| own_mic(settings, list))
 }
 
 /// The device as Windows knows it now, if it's connected.

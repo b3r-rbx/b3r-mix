@@ -1,11 +1,12 @@
 //! The volume Windows has for each app, the same one as in its volume mixer.
 
+use crate::model::DeviceRef;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use windows::core::{implement, Interface, Ref, Result, PWSTR};
+use windows::core::{implement, Interface, Ref, Result, HSTRING, PWSTR};
 use windows::Win32::Foundation::S_OK;
-use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
@@ -14,6 +15,28 @@ pub(super) unsafe fn take(text: PWSTR) -> String {
     let copy = text.to_string().unwrap_or_default();
     CoTaskMemFree(Some(text.0 as _));
     copy
+}
+
+/// How far a mic goes down each time, in decibels.
+const LESS: f32 = 6.0;
+
+/// Makes a mic quieter in Windows, for all apps. Returns whether it could go down any more.
+pub fn turn_down(mic: DeviceRef) -> std::result::Result<bool, String> {
+    let turn = move || unsafe {
+        let _ = wasapi::initialize_mta();
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let volume: IAudioEndpointVolume =
+            all.GetDevice(&HSTRING::from(mic.id))?.Activate(CLSCTX_ALL, None)?;
+        let (mut least, mut most, mut step) = (0.0, 0.0, 0.0);
+        volume.GetVolumeRange(&mut least, &mut most, &mut step)?;
+        let now = volume.GetMasterVolumeLevel()?;
+        let less = (now - LESS).max(least);
+        volume.SetMasterVolumeLevel(less, std::ptr::null())?;
+        Ok(now - less > LESS / 2.0)
+    };
+    // The caller's thread may belong to a window.
+    let done = std::thread::spawn(turn).join().map_err(|_| "Windows stopped answering".to_string())?;
+    done.map_err(|e: windows::core::Error| e.message())
 }
 
 /// One app's sound on one device, with a volume of its own.

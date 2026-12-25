@@ -149,7 +149,7 @@ fn record(input: &Input, start: Instant, seconds: f64) -> Result<(Vec<Frame>, f6
                     Some(pid) => backend::listen(*pid, &run, |frames, _| ring.push(frames)),
                     None => Err(Failure::Missing),
                 },
-                device => backend::capture(device, &ring, &run),
+                device => backend::capture(device, &run, |frames| ring.push(frames)),
             }
             .map_err(explain)
         });

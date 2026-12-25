@@ -2,7 +2,7 @@
 
 import { $, WARNING, icon, redrawIcon, setText } from './dom.js';
 import { addCables, adding, problem as cableProblem, trouble } from './cables.js';
-import { echoText, fixDefault, fixProblem, stopEcho } from './fixes.js';
+import { echoText, fixDefault, fixProblem, stopEcho, turnMicDown } from './fixes.js';
 import { clear, quoted } from './known.js';
 import { FRIENDS, OUTPUTS, act, go, onChange, redraw, screen, view } from './state.js';
 import { openSetup } from './setup.js';
@@ -27,6 +27,7 @@ const showApps = () => go('apps');
 
 /** Every kind of notice, with the button that helps. */
 const NOTICES = {
+  loud: () => ({ text: fixProblem || 'Your mic is too loud, so your voice cracks.', button: 'Turn it down', fix: turnMicDown }),
   echo: (echo) => ({ text: echoText(echo), button: 'Turn it off', fix: () => stopEcho(echo) }),
   speakers: ({ device }) => ({
     text: fixProblem || `Windows plays new apps on ${quoted(device)}, where you can’t hear them.`, button: 'Use your headphones', fix: () => fixDefault(true),

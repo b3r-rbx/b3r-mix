@@ -86,6 +86,8 @@ pub struct Names {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Warning {
+    /// The mic cuts off the loud parts of the voice.
+    Loud,
     Echo(Echo),
     /// The usual speakers of Windows.
     Speakers(Usual),
@@ -97,6 +99,7 @@ impl Warning {
     /// Stays the same for as long as it's about the same thing.
     pub fn key(&self) -> String {
         match self {
+            Warning::Loud => "loud".into(),
             Warning::Echo(Echo { program, channel, output, .. }) => {
                 format!("echo {program:?} {channel} {output}").to_lowercase()
             }

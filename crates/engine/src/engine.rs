@@ -6,12 +6,14 @@
 //! noticing.
 
 use crate::backend::{self, Run};
+use crate::dsp::cracks::{Cracks, Health};
 use crate::listeners::{self, Statuses};
 use crate::mixer::{Mixer, SILENCE};
-use crate::model::{DeviceRef, Input, OutputSlot, Settings, CHANNELS, INPUTS, OUTPUTS};
+use crate::model::{DeviceRef, Input, MicSource, Settings, CHANNELS, INPUTS, OUTPUTS};
 use crate::puller::Puller;
 use crate::ring::Ring;
-use crate::trial::{self, Trial};
+use crate::setup::is_virtual;
+use crate::trial::{self, Subject, Tap, Trial};
 use crate::{Frame, BLOCK, SAMPLE_RATE};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -90,6 +92,15 @@ pub fn list_devices() -> Result<DeviceList, String> {
     backend::list_devices()
 }
 
+/// Makes a mic quieter in Windows, because it is too loud for itself.
+pub fn turn_down(mic: DeviceRef) -> Result<(), String> {
+    match backend::turn_down(mic) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Windows can’t turn this mic down any further. Use the knob on the mic, or move away from it a little.".into()),
+        Err(reason) => Err(format!("Windows didn’t turn your mic down: {reason}")),
+    }
+}
+
 /// The names of programs on this PC, as they are in the Start menu.
 pub fn installed() -> Vec<String> {
     backend::installed()
@@ -142,8 +153,10 @@ pub(crate) struct Shared {
     duck_gain: AtomicU32,
     /// Lets the mic in use through without its effects.
     pub pause_effects: AtomicBool,
-    /// Where a copy of one mix goes while it's tested.
-    pub tap: Mutex<Option<(usize, Arc<Ring>)>>,
+    /// Where a copy of one mix or mic goes while it's tested.
+    pub tap: Mutex<Option<(Tap, Arc<Ring>)>>,
+    /// Whether the mics are too loud for themselves.
+    pub mics: Arc<[Health; 2]>,
     /// Only for the headphones.
     pub playback: Ring,
     /// Keeps the apps quiet, so that the playback can be heard.
@@ -190,6 +203,7 @@ impl Engine {
             duck_gain: AtomicU32::new(1f32.to_bits()),
             pause_effects: AtomicBool::new(false),
             tap: Mutex::default(),
+            mics: Arc::default(),
             playback: Ring::default(),
             hush: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -230,9 +244,21 @@ impl Engine {
                 // Its queue empties by itself within a moment.
                 continue;
             }
+            // What comes out of another app was made there, so Windows can't turn it down first.
+            let is_mic = matches!(&input, Input::Recording(mic) if slot < 2 && !is_virtual(&mic.name));
+            let mics = self.shared.mics.clone();
+            if slot < 2 {
+                mics[slot].forget();
+            }
             self.inputs[slot] = Some(Worker::start(before, move |run| {
                 ring.clear();
-                backend::capture(&input, &ring, run)
+                let mut cracks = Cracks::default();
+                backend::capture(&input, run, |frames| {
+                    if is_mic {
+                        cracks.listen(frames, &mics[slot]);
+                    }
+                    ring.push(frames);
+                })
             }));
         }
         let to = settings.outputs();
@@ -281,11 +307,21 @@ impl Engine {
         }
     }
 
-    /// Records a mix and plays it back. `cable` is where other apps get it, if that's known.
-    pub fn try_out(&mut self, mix: OutputSlot, cable: Option<DeviceRef>) {
+    /// Whether this mic is so loud that it cuts off a part of the voice.
+    pub fn cracks(&self, mic: MicSource) -> bool {
+        self.shared.mics[mic as usize].cracks()
+    }
+
+    /// For when the mic was turned down.
+    pub fn forget_cracks(&self) {
+        self.shared.mics.iter().for_each(Health::forget);
+    }
+
+    /// Records something and plays it back.
+    pub fn try_out(&mut self, subject: Subject) {
         // The one before has to stop first.
         self.trial = None;
-        self.trial = Some(Trial::start(self.shared.clone(), mix, cable));
+        self.trial = Some(Trial::start(self.shared.clone(), subject));
     }
 
     pub fn stop_trial(&mut self) {
@@ -344,8 +380,11 @@ fn mix_forever(shared: &Shared) {
         for (ring, block) in shared.outputs.iter().zip(&outputs) {
             ring.push(block);
         }
-        if let Ok(Some((mix, copy))) = shared.tap.try_lock().as_deref() {
-            copy.push(&outputs[*mix]);
+        if let Ok(Some((tap, copy))) = shared.tap.try_lock().as_deref() {
+            copy.push(match tap {
+                Tap::Mix(mix) => &outputs[*mix],
+                Tap::Mic(mic) => &inputs[*mic],
+            });
         }
 
         let raise = |peaks: &[Peak], values: &[f32]| {

@@ -12,6 +12,7 @@ use b3rmix_engine::model::{
     Action, Channel, DeviceRef, Hotkey, Job, MicSource, OutputSlot, Settings, OUTPUTS,
 };
 use b3rmix_engine::setup;
+use b3rmix_engine::trial::Subject;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -160,12 +161,15 @@ impl Mix {
         self.engine.as_ref().map(Engine::meters).unwrap_or_default()
     }
 
-    /// Records what others get to hear and plays it back.
-    pub fn try_out(&mut self, mix: OutputSlot) {
-        let output = self.settings.outputs[mix as usize].as_ref();
-        let cable = output.and_then(|output| setup::other_end(output, &self.seen.list));
+    /// Records what others get to hear and plays it back. Without a `mix`, it records the
+    /// mic alone and finds the effects that suit the voice.
+    pub fn try_out(&mut self, mix: Option<OutputSlot>) {
+        let subject = mix.map_or(Subject::Voice, |mix| {
+            let output = self.settings.outputs[mix as usize].as_ref();
+            Subject::Mix { mix, cable: output.and_then(|output| setup::other_end(output, &self.seen.list)) }
+        });
         if let Some(engine) = &mut self.engine {
-            engine.try_out(mix, cable);
+            engine.try_out(subject);
         }
     }
 
@@ -205,8 +209,20 @@ impl Mix {
         best_default(&self.settings, &self.seen.list, playback)
     }
 
+    pub fn mic_to_turn_down(&self) -> Option<DeviceRef> {
+        setup::mic_to_turn_down(&self.settings, &self.seen.list)
+    }
+
+    pub fn forget_cracks(&self) {
+        if let Some(engine) = &self.engine {
+            engine.forget_cracks();
+        }
+    }
+
     fn notice(&self, guide: &Guide) -> Option<Notice> {
-        let warnings = guide.warnings().into_iter().filter(|_| self.settings.ready);
+        let cracks = self.engine.as_ref().is_some_and(|engine| engine.cracks(self.settings.source));
+        let warnings = cracks.then_some(Warning::Loud).into_iter().chain(guide.warnings());
+        let warnings = warnings.filter(|_| self.settings.ready);
         let mut all = warnings.map(|warning| Notice { key: warning.key(), warning });
         all.find(|notice| !self.settings.ignored.contains(&notice.key))
     }

@@ -10,12 +10,14 @@ export function echoText({ program, channel, now }) {
 }
 export const stopEcho = ({ channel, output }) => setCell(channel, output, () => ({ on: false }));
 
-/** Why Windows kept its default device, if it did. */
+/** Why Windows didn’t change something, if it didn’t. */
 export let fixProblem = '';
-export async function fixDefault(playback) {
+export const fixDefault = (playback) => fix('fix_default', { playback });
+export const turnMicDown = () => fix('turn_mic_down');
+async function fix(command, args) {
   fixProblem = '';
   try {
-    await run('fix_default', { playback });
+    await run(command, args);
   } catch (error) {
     fixProblem = String(error);
     redraw();

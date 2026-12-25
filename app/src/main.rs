@@ -8,7 +8,7 @@ mod store;
 mod update;
 
 use b3rmix_engine::cables::{self, Cable, CableError};
-use b3rmix_engine::engine::{self, put_volumes_back, running_copies, Meters};
+use b3rmix_engine::engine::{self, put_volumes_back, running_copies, turn_down, Meters};
 use b3rmix_engine::guide::Seen;
 use b3rmix_engine::model::{Action, OutputSlot};
 use mix::{Mix, View};
@@ -133,8 +133,19 @@ fn fix_default(shared: State<Shared>, playback: bool) -> Result<View, String> {
     look(shared)
 }
 
+/// For a mic that is so loud that the voice cracks.
 #[tauri::command(async)]
-fn try_out(shared: State<Shared>, mix: OutputSlot) -> Result<(), String> {
+fn turn_mic_down(shared: State<Shared>) -> Result<View, String> {
+    let mic = shared.lock().mic_to_turn_down();
+    if let Some(mic) = mic {
+        turn_down(mic).map_err(noted)?;
+        shared.lock().forget_cracks();
+    }
+    look(shared)
+}
+
+#[tauri::command(async)]
+fn try_out(shared: State<Shared>, mix: Option<OutputSlot>) -> Result<(), String> {
     shared.look()?;
     shared.lock().try_out(mix);
     Ok(())
@@ -313,6 +324,7 @@ fn main() {
             get_help,
             show_licences,
             fix_default,
+            turn_mic_down,
             try_out,
             stop_trial,
             look_for_update,

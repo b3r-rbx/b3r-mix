@@ -1,10 +1,13 @@
 //! Records a few seconds of what others get to hear and plays them back in the
-//! headphones, to check it before going live.
+//! headphones, to check it before going live. Or of the mic alone, to set its effects.
 
 use crate::backend;
+use crate::dsp::cracks::is_broken;
 use crate::engine::{lock, spawn, Shared, StreamStatus, Worker};
-use crate::model::{DeviceRef, Input, OutputSlot};
+use crate::model::{Cleanup, DeviceRef, Input, MicSource, OutputSlot, MIC};
 use crate::ring::Ring;
+use crate::setup::is_voice_changer;
+use crate::tune::{loudness, through, tune};
 use crate::{frame_peak, gain_to_db, Frame, SAMPLE_RATE};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +34,24 @@ pub enum Verdict {
     Good,
     /// The mix was so loud that it had to be turned down.
     Loud,
+    /// The mic itself cuts off what is loud.
+    Cracked,
+}
+
+/// What to record.
+pub enum Subject {
+    /// `cable` is the end of the mix's cable that other apps listen to. Recording there
+    /// also tests the way through Windows. Without one, the mix itself is recorded.
+    Mix { mix: OutputSlot, cable: Option<DeviceRef> },
+    /// The mic in use without its effects, to find the ones that suit it.
+    Voice,
+}
+
+/// What the mixer makes a copy of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tap {
+    Mix(usize),
+    Mic(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -54,9 +75,10 @@ pub enum Stage {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Report {
-    pub mix: OutputSlot,
     #[serde(flatten)]
     pub stage: Stage,
+    /// The effects that suit the voice, for the mic they are for.
+    pub effects: Option<(MicSource, Cleanup)>,
 }
 
 pub struct Trial {
@@ -66,17 +88,16 @@ pub struct Trial {
 }
 
 impl Trial {
-    /// `cable` is the end of the mix's cable that other apps listen to. Recording there
-    /// also tests the way through Windows. Without one, the mix itself is recorded.
-    pub(crate) fn start(shared: Arc<Shared>, mix: OutputSlot, cable: Option<DeviceRef>) -> Self {
-        let report = Arc::new(Mutex::new(Report { mix, stage: Stage::Recording { done: 0.0 } }));
+    pub(crate) fn start(shared: Arc<Shared>, subject: Subject) -> Self {
+        let report = Arc::new(Mutex::new(Report { stage: Stage::Recording { done: 0.0 }, effects: None }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (report, stop) = (report.clone(), stop.clone());
             spawn("trial", move || {
                 let show = |stage| lock(&report).stage = stage;
+                let suggest = |mic, effects| lock(&report).effects = Some((mic, effects));
                 let stopped = || stop.load(Ordering::Relaxed) || shared.stopped();
-                show(match run(&shared, mix, cable, &show, &stopped) {
+                show(match run(&shared, subject, &show, &suggest, &stopped) {
                     Ok(verdict) => Stage::Finished { verdict },
                     Err(reason) => Stage::Failed { reason },
                 });
@@ -101,15 +122,37 @@ impl Drop for Trial {
 
 fn run(
     shared: &Shared,
-    mix: OutputSlot,
-    cable: Option<DeviceRef>,
+    subject: Subject,
     show: &dyn Fn(Stage),
+    suggest: &dyn Fn(MicSource, Cleanup),
     stopped: &dyn Fn() -> bool,
 ) -> Result<Verdict, String> {
-    let recorded = record(shared, mix, cable, show, stopped)?;
-    let verdict = judge(&recorded);
+    let settings = lock(&shared.settings).clone();
+    let (mic, health) = (settings.source, &shared.mics[settings.source as usize]);
+    let (tap, cable) = match &subject {
+        Subject::Mix { mix, cable } => (Tap::Mix(*mix as usize), cable.clone()),
+        Subject::Voice => (Tap::Mic(mic as usize), None),
+    };
+    let has_mic = match tap {
+        Tap::Mix(mix) => settings.volume(MIC, mix).is_some(),
+        Tap::Mic(_) => true,
+    };
+    let before = health.cuts();
+    let mut recorded = record(shared, tap, cable, show, stopped)?;
+    let cuts = health.cuts() - before;
+    let mut verdict = judge(&recorded);
     if verdict == Verdict::Silent || stopped() {
         return Ok(verdict);
+    }
+    if let Subject::Voice = subject {
+        let changed = settings.mics.get(mic).as_ref().is_some_and(|mic| is_voice_changer(&mic.name));
+        let effects = tune(&recorded, changed, settings.effects.get(mic));
+        recorded = through(&recorded, &effects);
+        verdict = judge(&recorded);
+        suggest(mic, effects);
+    }
+    if has_mic && is_broken(cuts, LENGTH as f32 / SAMPLE_RATE as f32) {
+        verdict = Verdict::Cracked;
     }
     let played = |done: usize| show(Stage::Playing { done: done as f32 / LENGTH as f32, verdict });
     played(0);
@@ -131,7 +174,7 @@ fn run(
 
 fn record(
     shared: &Shared,
-    mix: OutputSlot,
+    tap: Tap,
     cable: Option<DeviceRef>,
     show: &dyn Fn(Stage),
     stopped: &dyn Fn() -> bool,
@@ -139,10 +182,10 @@ fn record(
     let ring = Arc::new(Ring::default());
     let device = cable.map(|cable| {
         let (input, ring) = (Input::Recording(cable), ring.clone());
-        Worker::start(None, move |run| backend::capture(&input, &ring, run))
+        Worker::start(None, move |run| backend::capture(&input, run, |frames| ring.push(frames)))
     });
     if device.is_none() {
-        *lock(&shared.tap) = Some((mix as usize, ring.clone()));
+        *lock(&shared.tap) = Some((tap, ring.clone()));
     }
     let mut frames = Vec::with_capacity(SKIP + LENGTH + SAMPLE_RATE as usize);
     let mut last = Instant::now();
@@ -200,13 +243,8 @@ fn judge(frames: &[Frame]) -> Verdict {
     if full as f32 > TOO_MANY * pieces(10).count() as f32 {
         return Verdict::Loud;
     }
-    // Pauses don't count, so this looks at the loudest tenth.
-    let power =
-        |piece: &[Frame]| piece.iter().map(|f| frame_peak(*f).powi(2)).sum::<f32>() / piece.len() as f32;
-    let mut loudness: Vec<f32> = pieces(50).map(power).collect();
-    loudness.sort_by(f32::total_cmp);
-    let loud = loudness.get(loudness.len() * 9 / 10).copied().unwrap_or(0.0).sqrt();
-    if gain_to_db(loud) < QUIET_DB {
+    let (loud, _) = loudness(frames);
+    if loud < QUIET_DB {
         Verdict::Quiet
     } else {
         Verdict::Good

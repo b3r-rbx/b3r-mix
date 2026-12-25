@@ -65,6 +65,7 @@
   <header>
     <h1>Voice</h1>
     <div class="mics" data-mics><div class="segments" role="group" aria-label="Mic source"></div></div>
+    <button class="main" id="clear-voice" title="Talk for 5 seconds, and b3r Mix sets the effects for your voice">Clear voice</button>
     <p class="note big turns"><span id="voice-note"></span><span id="paused-note">Voicemod plays a sound, so the effects pause. Does this happen when you talk? Then turn off “Hear myself” in Voicemod.</span></p>
   </header>
   <section class="chain" id="chain" aria-label="Voice effects, in the order your voice goes through them"></section>
@@ -158,7 +159,7 @@
 <section class="trial" id="trial" aria-label="Sound test" hidden>
   <div class="line"><h2 id="trial-title"></h2><button class="square" id="close-trial" aria-label="Close"></button></div>
   <p id="trial-text" role="status"></p>
-  <button class="main" id="again">Test again</button>
+  <div class="buttons"><button class="main" id="mic-down">Turn my mic down</button><button class="main" id="again"></button><button id="undo-voice">Undo</button></div>
 </section>
 
 </body>

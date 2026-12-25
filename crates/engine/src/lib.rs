@@ -19,6 +19,7 @@ pub mod ring;
 pub mod setup;
 mod soundboard;
 pub mod trial;
+pub mod tune;
 
 pub mod backend;
 

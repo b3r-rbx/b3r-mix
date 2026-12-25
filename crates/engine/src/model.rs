@@ -139,7 +139,7 @@ impl Cleanup {
         skip_sounds: true,
     };
 
-    fn limited(mut self) -> Self {
+    pub(crate) fn limited(mut self) -> Self {
         self.noise.strength = self.noise.strength.min(100);
         self.gate.threshold_db = self.gate.threshold_db.clamp(-70, -10);
         self.gate.release_ms = self.gate.release_ms.clamp(50, 1000);

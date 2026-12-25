@@ -367,7 +367,10 @@ mod tests {
     fn a_test_is_only_heard_in_the_headphones() {
         let mut outputs = [SILENCE; OUTPUTS];
         let recording = [[0.3; 2]; BLOCK];
-        Mixer::default().process(&[SILENCE; INPUTS], &recording, &no_duck(), false, &mut outputs);
+        let mut mixer = Mixer::default();
+        for _ in 0..2 {
+            mixer.process(&[SILENCE; INPUTS], &recording, &no_duck(), false, &mut outputs);
+        }
         assert_eq!(outputs, [recording, SILENCE, SILENCE, SILENCE]);
     }
 }

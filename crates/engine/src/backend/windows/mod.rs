@@ -3,14 +3,13 @@ mod programs;
 mod volumes;
 
 pub use programs::installed;
-pub use volumes::{Session, Sessions};
+pub use volumes::{turn_down, Session, Sessions};
 
 use super::{Failure, Run};
 use crate::apps::Process;
 use crate::engine::{AppInfo, DeviceInfo, DeviceList};
 use crate::model::{DeviceRef, Input};
 use crate::puller::Puller;
-use crate::ring::Ring;
 use crate::{Frame, SAMPLE_RATE};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -92,13 +91,13 @@ fn find_device(wanted: &DeviceRef, direction: Direction) -> Result<Device, Failu
 }
 
 /// Takes in the sound of a device.
-pub fn capture(input: &Input, ring: &Ring, run: &Run) -> Result<(), Failure> {
+pub fn capture(input: &Input, run: &Run, mut heard: impl FnMut(&[Frame])) -> Result<(), Failure> {
     let client = match input {
         Input::Recording(device) => find_device(device, Direction::Capture)?.get_iaudioclient()?,
         Input::Playback(device) => find_device(device, Direction::Render)?.get_iaudioclient()?,
         Input::None | Input::App { .. } | Input::Browsers | Input::Others => return Ok(()),
     };
-    read(client, run, |frames, _| ring.push(frames))
+    read(client, run, |frames, _| heard(frames))
 }
 
 /// Takes in the sound of one app and everything it started, at the volume Windows

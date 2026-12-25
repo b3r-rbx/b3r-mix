@@ -173,7 +173,12 @@
       fake.warnings = fake.warnings.filter(({ kind }) => kind !== side);
       return snapshot();
     },
-    try_out: ({ mix }) => { fake.levels.trial = { mix, state: 'recording', done: 0 }; },
+    turn_mic_down: () => {
+      if (fake.refuse) throw fake.refuse;
+      fake.warnings = fake.warnings.filter(({ kind }) => kind !== 'loud');
+      return snapshot();
+    },
+    try_out: ({ mix }) => { fake.levels.trial = { state: 'recording', done: 0, effects: null }; },
     stop_trial: () => { fake.levels.trial = null; },
     look_for_update: () => { fake.view.update = { state: 'ready', version: '1.0.1' }; return snapshot(); },
     update_now: () => { if (fake.refuse) throw fake.refuse; },

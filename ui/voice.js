@@ -4,7 +4,7 @@ import { hearMyself, lowerSound } from './controls.js';
 import { $, el, icon, keyed, meter, press, set, setText, slider, toggle } from './dom.js';
 import { inShort } from './known.js';
 import { FRIENDS, MIC, OUTPUTS, REPLAY, STREAM, channels, decibels, effects, falling, heard, isMuted, isUsed, micInUse, nameOfChannel, onChange, screen, setDuck, setEffect, setEffects, view } from './state.js';
-import { startTrial } from './trial.js';
+import { clearVoice, startTrial } from './trial.js';
 
 /** What a slider says: its value with a unit, such as "+3 dB". */
 const amount = (unit, { signed, off } = {}) => (value) => (!value && off ? off : `${signed && value > 0 ? '+' : ''}${value}${unit}`.replace('-', '−'));
@@ -124,6 +124,7 @@ $('mic-level').after(hearMyself(words('Hear myself', 'Live in your headphones, w
 /** What is closest to your voice alone. */
 const testable = () => [FRIENDS, REPLAY, STREAM].find((o) => isUsed(OUTPUTS[o]));
 $('try-voice').addEventListener('click', () => startTrial(testable()));
+$('clear-voice').addEventListener('click', clearVoice);
 
 // Lowering other sounds
 
@@ -153,6 +154,7 @@ onChange(() => {
   $('paused-note').hidden = !isVoicemod || !effects().skipSounds;
   cards.forEach((card) => card.show(effects()[card.id]));
   $('try-voice').disabled = testable() === undefined;
+  $('clear-voice').disabled = !mic || view.micLost;
   ducked.show(channels().filter(({ id }) => id !== MIC));
   duckTo.show(settings.duck.to);
   drawDuck(settings.duck);
