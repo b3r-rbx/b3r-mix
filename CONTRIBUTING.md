@@ -31,6 +31,11 @@ your voice the way friends hear it, and never another sound. So nothing is in a 
 would change both. But Voicemod also plays each sound to you. b3r Mix watches the level that
 Windows shows for that, and the effects pause for as long as there is one.
 
+**The voice.** `dsp/cleanup.rs` has the effects in the order the voice goes through them.
+Clear voice (`tune.rs`) records five seconds and sets them so that the loud parts of every
+voice end up equally loud. `dsp/cracks.rs` notices when a mic is too loud for itself, because
+the tops of its waves are flat then. Push to talk only looks at its key, so games get it too.
+
 **Updates.** b3r Mix looks for `latest.json` in the newest
 [release](https://github.com/b3r-rbx/b3r-mix/releases). It installs a new version only if the
 signature fits to the key that it was built with, and to the version that it says it is.

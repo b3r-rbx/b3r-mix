@@ -15,8 +15,13 @@ headphones, what your stream gets, and what your friends hear in voice chat.
   of its own, so nothing echoes and nothing is in there twice.
 - **Any mic or voice changer**, with a second one as a backup that is one click or one
   hotkey away.
-- **A better voice.** Noise removal, a gate, an equalizer and a compressor. They leave the
-  soundboard of Voicemod alone, and the music can step back while you talk.
+- **A clear voice with one button.** Press **Clear voice** and talk for five seconds, and
+  b3r Mix sets everything for your mic. If your mic is so loud that it cracks, it tells you.
+- **All the voice effects you want.** Noise removal, a gate, an equalizer with 8 bands, a
+  compressor, automatic volume, a de-esser and a pop filter. Hear yourself with and without
+  them, and keep them in profiles. They leave the soundboard of Voicemod alone, and the music
+  can step back while you talk.
+- **Push to talk and push to mute** for every app at once.
 - **A test button.** It records five seconds of what others get, and plays them to you.
 - **A guide for your apps.** It shows what to choose in Discord, OBS, Roblox, TeamSpeak and
   others, and tells you when one of them uses the wrong mic.

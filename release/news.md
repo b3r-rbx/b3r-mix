@@ -1,13 +1,13 @@
-# 1.0.3
+# 1.1.0
 
-This is the first public version of b3r Mix.
+Better voices, with less to set up.
 
-- Separate volumes for your headphones, your stream and your friends, for every app and mic
-- Replays that have every sound only once
-- Any mic or voice changer, with an optional backup
-- Noise removal, a gate, an equalizer and a compressor, which leave the soundboard of Voicemod alone
-- Your own channels, presets and hotkeys
-- A first start that sets everything up with you, and a guide for Discord, OBS, Roblox and others
-
-You need Windows 10 or 11, and Steam for its audio driver. Windows may warn you about an unknown
-publisher when you open the installer. Press **More info** and then **Run anyway**.
+- **Clear voice**: press it and talk for five seconds, and b3r Mix sets the effects for your mic
+- A warning when your mic is so loud that your voice cracks, with a button that turns it down
+- Automatic volume, a de-esser and a pop filter
+- An equalizer with 8 bands and ready-made sounds. Yours sounds the way it did before
+- Hear yourself before and after the effects, and change them while you listen
+- Voice profiles, which you can also switch with a hotkey
+- Push to talk and push to mute for every app at once
+- The level of your mic in Windows, and more settings for those who want them
+- Sudden shouts don't crackle any more, even with a lot of volume boost
