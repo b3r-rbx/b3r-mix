@@ -58,8 +58,8 @@ away too.
 ## Open source
 
 You can see all of the code here, and [how it works and how to build it](CONTRIBUTING.md).
-It's under the [GNU GPL 3.0](LICENSE): you may use, change and share it, and whoever shares a
-changed version has to publish its code too.
+It's under the [MIT licence](LICENSE): you may use, change, share and even sell it, as long as
+you keep its copyright notice.
 
 ## Good to know
 
