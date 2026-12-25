@@ -1,12 +1,18 @@
-//! Notices when Voicemod plays a sound of its soundboard.
+//! Pauses the voice effects while Voicemod plays a sound of its soundboard.
 //!
 //! In its mic nothing tells that sound from the voice any more. But Voicemod plays it to the
 //! person at the same time, and nothing else, as long as “Hear myself” is off in there.
 
 use crate::apps::{self, Process};
-use crate::backend::Session;
+use crate::backend::{self, Session};
+use crate::engine::{lock, spawn, Shared};
+use crate::level::STEP;
 use crate::model::is_voicemod;
 use crate::programs::Program;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Nobody hears anything below this (-60 dB).
@@ -14,23 +20,61 @@ const QUIETEST: f32 = 0.001;
 /// Longer than a break within a sound, and than its end takes to get here through the mic.
 const HOLD: Duration = Duration::from_millis(400);
 
-#[derive(Default)]
+/// Has a thread of its own, because a look at everything that is open can take longer than
+/// the start of a sound needs to get here.
 pub struct Soundboard {
+    news: Sender<Vec<Session>>,
+    thread: JoinHandle<()>,
+}
+
+impl Soundboard {
+    pub fn start(shared: Arc<Shared>) -> Self {
+        let (news, latest) = mpsc::channel();
+        let thread = spawn("soundboard", move || {
+            backend::prepare_audio_thread();
+            let mut sounds = Sounds::default();
+            loop {
+                match latest.try_recv() {
+                    Ok(sessions) => sounds.sessions = sessions,
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => break,
+                }
+                let paused = sounds.play() && lock(&shared.settings).skips_sounds();
+                shared.pause_effects.store(paused, Ordering::Relaxed);
+                std::thread::sleep(STEP);
+            }
+        });
+        Self { news, thread }
+    }
+
+    /// Picks out what matters of everything that is open now.
+    pub fn follow(&self, sessions: &[Session], processes: &[Process]) {
+        let _ = self.news.send(of_voicemod(sessions, processes));
+    }
+
+    pub fn stop(self) {
+        drop(self.news);
+        let _ = self.thread.join();
+    }
+}
+
+/// What Voicemod plays to the person.
+fn of_voicemod(sessions: &[Session], processes: &[Process]) -> Vec<Session> {
+    let own = apps::belonging_to(processes, |program| program == Program::Voicemod);
+    // It also plays into its own mic, and that has the voice in it.
+    let is_for_you = |s: &&Session| own.contains(&s.pid) && !is_voicemod(&s.device);
+    sessions.iter().filter(is_for_you).cloned().collect()
+}
+
+#[derive(Default)]
+struct Sounds {
     sessions: Vec<Session>,
     heard: Option<Instant>,
 }
 
-impl Soundboard {
-    /// Picks out what matters of everything that is open now.
-    pub fn follow(&mut self, sessions: &[Session], processes: &[Process]) {
-        let own = apps::belonging_to(processes, |program| program == Program::Voicemod);
-        // It also plays into its own mic, and that has the voice in it.
-        let is_for_you = |s: &&Session| own.contains(&s.pid) && !is_voicemod(&s.device);
-        self.sessions = sessions.iter().filter(is_for_you).cloned().collect();
-    }
-
-    /// Whether there's a sound now, or was one just before.
-    pub fn plays(&mut self) -> bool {
+impl Sounds {
+    /// Whether there's one now, or was one just before.
+    fn play(&mut self) -> bool {
         if self.sessions.iter().any(|s| s.peak() > QUIETEST) {
             self.heard = Some(Instant::now());
         }
@@ -54,9 +98,7 @@ mod tests {
             process(8, 1, "game.exe"),
         ];
         let session = Session { pid, device: device.into(), peak, ..Session::default() };
-        let mut soundboard = Soundboard::default();
-        soundboard.follow(&[session], &processes);
-        soundboard.plays()
+        Sounds { sessions: of_voicemod(&[session], &processes), heard: None }.play()
     }
 
     #[test]
@@ -72,14 +114,12 @@ mod tests {
 
     #[test]
     fn a_sound_lasts_a_little_longer() {
-        let processes = [Process { pid: 5, parent: 1, exe: "voicemod.exe".into() }];
-        let session = |peak| Session { pid: 5, device: HEADPHONES.into(), peak, ..Session::default() };
-        let mut soundboard = Soundboard::default();
-        soundboard.follow(&[session(0.1)], &processes);
-        assert!(soundboard.plays());
-        soundboard.follow(&[session(0.0)], &processes);
-        assert!(soundboard.plays(), "it can be a short break");
+        let session = |peak| vec![Session { peak, ..Session::default() }];
+        let mut sounds = Sounds { sessions: session(0.1), heard: None };
+        assert!(sounds.play());
+        sounds.sessions = session(0.0);
+        assert!(sounds.play(), "it can be a short break");
         std::thread::sleep(HOLD);
-        assert!(!soundboard.plays());
+        assert!(!sounds.play());
     }
 }

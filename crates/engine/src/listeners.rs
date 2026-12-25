@@ -69,7 +69,7 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
         let mut inputs: [Input; INPUTS] = Default::default();
         let mut players = Players::default();
         let mut recorders = Recorders::default();
-        let mut soundboard = Soundboard::default();
+        let soundboard = Soundboard::start(shared.clone());
         let mut looked = None::<Instant>;
         let mut stopping = Vec::new();
 
@@ -110,8 +110,6 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
                 stopping.retain(|thread: &JoinHandle<()>| !thread.is_finished());
             }
 
-            let paused = settings.skips_sounds() && soundboard.plays();
-            shared.pause_effects.store(paused, Ordering::Relaxed);
             for (slot, channel) in channels.iter_mut().enumerate() {
                 let step = if heard_elsewhere(slot, &settings) { GENTLE_DB } else { QUICK_DB };
                 let next = level::toward(channel.level, wanted(slot, &settings, &shared), step);
@@ -124,6 +122,7 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
             std::thread::sleep(STEP);
         }
 
+        soundboard.stop();
         for channel in &mut channels {
             channel.listen(None, &mut stopping);
         }

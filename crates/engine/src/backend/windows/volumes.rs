@@ -31,6 +31,10 @@ pub struct Session {
     meter: IAudioMeterInformation,
 }
 
+// SAFETY: every thread that uses sessions went through `prepare_audio_thread`, so they are
+// all in the one apartment of Windows whose threads may use each other's objects.
+unsafe impl Send for Session {}
+
 impl Session {
     pub fn volume(&self) -> Option<f32> {
         unsafe { self.volume.GetMasterVolume().ok() }

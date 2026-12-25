@@ -4,6 +4,7 @@
 //!     probe tone <playback device> <hz> <volume 0-1> <seconds>
 //!     probe beep <playback device> <seconds> <seconds from one to the next>
 //!     probe listen <recording|playback|app> <device or exe> <seconds> <hz>...
+//!     probe lengths <recording|playback|app> <device or exe> <seconds> <hz> <volume 0-1>
 //!     probe delay <recording|playback|app> <first> <recording|playback|app> <second> <seconds>
 //!     probe run <settings.json> <seconds>
 //!     probe volume <exe>
@@ -11,7 +12,8 @@
 //!     probe cables <create|find|remove>
 //!
 //! `listen` prints how strong each tone is, in how many 20 ms pieces the first one
-//! broke up, and how loud it hisses above all tones. `delay` hears the beeps in two
+//! broke up, and how loud it hisses above all tones. `lengths` prints for how many
+//! milliseconds each sound of this pitch is louder than that. `delay` hears the beeps in two
 //! places and prints how many milliseconds later they reach the second one. `volume`
 //! prints how loud Windows plays an app, and `mute` presses its button in the volume
 //! mixer. `cables` needs Steam, and administrator rights to change anything.
@@ -56,6 +58,9 @@ fn main() -> Result<(), String> {
             let tones = tones.iter().map(|t| number(t)).collect::<Result<Vec<_>, _>>()?;
             listen(&source(kind, name)?, number(seconds)?, &tones)
         }
+        ["lengths", kind, name, seconds, hz, volume] => {
+            lengths(&source(kind, name)?, number(seconds)?, number(hz)?, number(volume)?)
+        }
         ["delay", kind_a, a, kind_b, b, seconds] => {
             delay(&source(kind_a, a)?, &source(kind_b, b)?, number(seconds)?)
         }
@@ -74,7 +79,10 @@ fn main() -> Result<(), String> {
             println!("{:#?}", Cable::ALL.map(cables::find));
             Ok(())
         }
-        _ => Err("use: probe list | tone | beep | listen | delay | run | volume | mute | cables".into()),
+        _ => {
+            Err("use: probe list | tone | beep | listen | lengths | delay | run | volume | mute | cables"
+                .into())
+        }
     }
 }
 
@@ -217,6 +225,20 @@ fn listen(input: &Input, seconds: f64, tones: &[f64]) -> Result<(), String> {
     }
     report.insert("hissDb".into(), round(20.0 * hiss(frames).max(1e-9).log10()).into());
     println!("{}", serde_json::Value::Object(report));
+    Ok(())
+}
+
+fn lengths(input: &Input, seconds: f64, hz: f64, volume: f64) -> Result<(), String> {
+    const MS: usize = 2;
+    let (frames, _) = record(input, Instant::now(), seconds)?;
+    let pieces = frames.chunks_exact(MS * SAMPLE_RATE as usize / 1000);
+    let loud: Vec<bool> = pieces.map(|p| strength(p, hz) > volume).collect();
+    let mut sounds: Vec<usize> = loud.split(|loud| !loud).map(|sound| sound.len() * MS).collect();
+    // The ones at both ends may go on outside of the recording.
+    sounds.pop();
+    sounds.drain(..sounds.len().min(1));
+    sounds.retain(|ms| *ms > 0);
+    println!("{}", serde_json::json!(sounds));
     Ok(())
 }
 

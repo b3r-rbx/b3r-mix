@@ -365,30 +365,27 @@ test('the effects leave the soundboard of Voicemod alone', async () => {
   await slider('Strength').fill('100');
   await slider('Opens at').fill('-10');
   await slider('Middle').fill('-12');
-  // Short sounds of 50 ms, so far apart that each has to be noticed anew. In the 3.5 seconds
-  // that `hear` measures there are always four.
-  const sounds = await pretend('VoicemodV3.exe', 'beep', headphones, 90, 0.875);
-  await sleep(2500);
-  const untouched = await hear('b3r Mix Voice', 700, 1000);
+  // Sounds of 50 ms, so far apart that each has to be noticed anew.
+  const sounds = await pretend('VoicemodV3.exe', 'beep', headphones, 90, 0.8);
+  const lengths = async () => probe('lengths', 'recording', await recordable('b3r Mix Voice'), 6, 1000, 0.2);
   for (const name of effects) await turn(name, true);
   await text('Voicemod plays a sound, so the effects pause.').waitFor();
   await shoot('live-soundboard');
   await sleep(1000);
-  const skipped = await hear('b3r Mix Voice', 700, 1000);
+  const skipped = await lengths();
   await turn(skip, false);
   await sleep(1000);
-  const changed = await hear('b3r Mix Voice', 700, 1000);
+  const changed = await lengths();
   await turn(skip, true);
   sounds.kill();
   await sleep(1500);
-  const after = await hear('b3r Mix Voice', 700, 1000);
-  console.log(`b3r Mix with sounds from Voicemod: ${JSON.stringify({ untouched, skipped, changed, after })}`);
+  const after = await hear('b3r Mix Voice', 700);
+  console.log(`b3r Mix with sounds from Voicemod: ${JSON.stringify({ skipped, changed, after })}`);
   await act({ type: 'setMic', mic: 'main', device: null });
   for (const name of effects) await turn(name, false);
 
-  assert.ok(untouched[1000] > 0.01, 'the sounds are in the mic');
-  assert.ok(skipped[1000] > untouched[1000] * 0.85, 'they come out whole');
-  assert.ok(changed[1000] < untouched[1000] * 0.5, 'the effects would have changed them');
+  assert.ok(skipped.length > 4 && skipped.every((ms) => ms > 45), 'all of them come out whole');
+  assert.ok(changed.every((ms) => ms < 10), 'the effects would have changed them');
   assert.ok(after[700] < 0.001, 'the gate is back afterwards');
 });
 

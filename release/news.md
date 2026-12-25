@@ -1,4 +1,4 @@
-# 1.0.2
+# 1.0.3
 
 This is the first public version of b3r Mix.
 
