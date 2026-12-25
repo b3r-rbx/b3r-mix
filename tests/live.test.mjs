@@ -365,8 +365,9 @@ test('the effects leave the soundboard of Voicemod alone', async () => {
   await slider('Strength').fill('100');
   await slider('Opens at').fill('-10');
   await slider('Middle').fill('-12');
-  // Short sounds of 50 ms. Each has to be noticed anew.
-  const sounds = await pretend('VoicemodV3.exe', 'beep', headphones, 90);
+  // Short sounds of 50 ms, so far apart that each has to be noticed anew. In the 3.5 seconds
+  // that `hear` measures there are always four.
+  const sounds = await pretend('VoicemodV3.exe', 'beep', headphones, 90, 0.875);
   await sleep(2500);
   const untouched = await hear('b3r Mix Voice', 700, 1000);
   for (const name of effects) await turn(name, true);
@@ -385,7 +386,7 @@ test('the effects leave the soundboard of Voicemod alone', async () => {
   await act({ type: 'setMic', mic: 'main', device: null });
   for (const name of effects) await turn(name, false);
 
-  assert.ok(untouched[1000] > 0.02, 'the sounds are in the mic');
+  assert.ok(untouched[1000] > 0.01, 'the sounds are in the mic');
   assert.ok(skipped[1000] > untouched[1000] * 0.85, 'they come out whole');
   assert.ok(changed[1000] < untouched[1000] * 0.5, 'the effects would have changed them');
   assert.ok(after[700] < 0.001, 'the gate is back afterwards');
@@ -442,7 +443,7 @@ test('replays have every sound exactly once, even with music for friends', async
 });
 
 test('adds little delay', async () => {
-  const beeps = await pretend('fake-beeper.exe', 'beep', headphones, 60);
+  const beeps = await pretend('fake-beeper.exe', 'beep', headphones, 60, 0.5);
   await choose('Music', 'Fake-beeper');
   // The steady tone would hide the beeps.
   await button('Mute Game everywhere').click();

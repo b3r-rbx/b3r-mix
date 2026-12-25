@@ -2,7 +2,7 @@
 //!
 //!     probe list
 //!     probe tone <playback device> <hz> <volume 0-1> <seconds>
-//!     probe beep <playback device> <seconds>
+//!     probe beep <playback device> <seconds> <seconds from one to the next>
 //!     probe listen <recording|playback|app> <device or exe> <seconds> <hz>...
 //!     probe delay <recording|playback|app> <first> <recording|playback|app> <second> <seconds>
 //!     probe run <settings.json> <seconds>
@@ -42,13 +42,16 @@ fn main() -> Result<(), String> {
             let (hz, volume) = (number(hz)?, number(volume)?);
             play(name, number(seconds)?, move |time| (time * hz * TAU).sin() * volume)
         }
-        ["beep", name, seconds] => play(name, number(seconds)?, |time| {
-            if time % 0.5 < 0.05 {
-                (time * 1000.0 * TAU).sin() * 0.5
-            } else {
-                0.0
-            }
-        }),
+        ["beep", name, seconds, every] => {
+            let every = number(every)?;
+            play(name, number(seconds)?, move |time| {
+                if time % every < 0.05 {
+                    (time * 1000.0 * TAU).sin() * 0.5
+                } else {
+                    0.0
+                }
+            })
+        }
         ["listen", kind, name, seconds, ref tones @ ..] => {
             let tones = tones.iter().map(|t| number(t)).collect::<Result<Vec<_>, _>>()?;
             listen(&source(kind, name)?, number(seconds)?, &tones)
