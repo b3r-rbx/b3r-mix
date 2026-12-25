@@ -336,9 +336,8 @@ impl Mix {
     fn is_gone(&self, mic: MicSource) -> bool {
         let Some(device) = self.settings.mics.get(mic) else { return false };
         let status = &self.status().inputs[mic as usize];
-        let is_voicemod = device.name.to_lowercase().contains("voicemod");
         matches!(status, StreamStatus::Missing | StreamStatus::Failed { .. })
-            || (is_voicemod && !self.voicemod_open)
+            || (device.is_voicemod() && !self.voicemod_open)
     }
 }
 

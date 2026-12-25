@@ -356,6 +356,41 @@ test('friends hear the mic through the voice cable', async () => {
   assert.ok(heard.broken <= 1, `${heard.broken} breaks in 4 seconds`);
 });
 
+test('the effects leave the soundboard of Voicemod alone', async () => {
+  // What plays in these headphones is in this mic too, and so it is with Voicemod's sounds.
+  const { id } = (await probe('list')).recording.find(({ name }) => name === mic);
+  await act({ type: 'setMic', mic: 'main', device: { id, name: 'Microphone (Voicemod Virtual Audio Device (WDM))' } });
+  await tab('Voice');
+  const skip = 'Skip Voicemod’s soundboard', effects = ['Noise removal', 'Gate', 'EQ'];
+  await slider('Strength').fill('100');
+  await slider('Opens at').fill('-10');
+  await slider('Middle').fill('-12');
+  // Short sounds of 50 ms. Each has to be noticed anew.
+  const sounds = await pretend('VoicemodV3.exe', 'beep', headphones, 90);
+  await sleep(2500);
+  const untouched = await hear('b3r Mix Voice', 700, 1000);
+  for (const name of effects) await turn(name, true);
+  await text('Voicemod plays a sound, so the effects pause.').waitFor();
+  await shoot('live-soundboard');
+  await sleep(1000);
+  const skipped = await hear('b3r Mix Voice', 700, 1000);
+  await turn(skip, false);
+  await sleep(1000);
+  const changed = await hear('b3r Mix Voice', 700, 1000);
+  await turn(skip, true);
+  sounds.kill();
+  await sleep(1500);
+  const after = await hear('b3r Mix Voice', 700, 1000);
+  console.log(`b3r Mix with sounds from Voicemod: ${JSON.stringify({ untouched, skipped, changed, after })}`);
+  await act({ type: 'setMic', mic: 'main', device: null });
+  for (const name of effects) await turn(name, false);
+
+  assert.ok(untouched[1000] > 0.02, 'the sounds are in the mic');
+  assert.ok(skipped[1000] > untouched[1000] * 0.85, 'they come out whole');
+  assert.ok(changed[1000] < untouched[1000] * 0.5, 'the effects would have changed them');
+  assert.ok(after[700] < 0.001, 'the gate is back afterwards');
+});
+
 test('replays have every sound exactly once, even with music for friends', async () => {
   const hz = { voice: 500, game: 700, friend: 900, music: 1100, video: 1300 };
   // Nobody listens to the stream now, so its cable can stand in for a voice changer's mic.

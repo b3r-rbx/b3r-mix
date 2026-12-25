@@ -44,7 +44,7 @@ export const GUIDE = [
   { program: 'windows', name: 'Windows', where: 'Settings > System > Sound', tip: 'Apps that don’t let you choose a device use these', picks: [['Output', 'headphones'], ['Input', 'mic']] },
   {
     program: 'voicemod', name: 'Voicemod', start: /^voicemod/i,
-    where: 'Voicemod’s settings', tip: 'Keep “Hear myself” off there, because b3r Mix has its own',
+    where: 'Voicemod’s settings', tip: 'Keep “Hear myself” off there, because b3r Mix has its own. The voice effects here pause for every sound that you hear from Voicemod.',
     picks: [['Microphone', 'mic'], ['Headphones', 'headphones']],
   },
   { name: 'Another voice chat or game', use: 'voice', where: 'Its voice or audio settings', picks: [['Microphone', 'voice'], ['Speakers', 'headphones']] },

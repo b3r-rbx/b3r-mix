@@ -393,6 +393,32 @@ test('each mic has its own effects', async () => {
   await button('Voice effects, 1 on').waitFor();
 });
 
+test('the effects leave the soundboard of Voicemod alone', async () => {
+  await tab('Voice');
+  const skip = button('Skip Voicemod’s soundboard');
+  assert.ok(!await skip.isVisible(), 'other mics have none');
+  await change((fake) => { fake.settings.mics.main = { id: 'v', name: 'Microphone (Voicemod Virtual Audio Device (WDM))' }; });
+  assert.equal(await skip.getAttribute('aria-pressed'), 'true');
+
+  const [usual, paused] = ['These settings are for Voicemod.', 'Voicemod plays a sound, so the effects pause.'].map(text);
+  // Here one of the texts needs more lines than the other.
+  await page.setViewportSize({ width: 860, height: 900 });
+  const top = async () => (await page.locator('#chain').boundingBox()).y;
+  const before = await top();
+  assert.ok(await usual.isVisible() && !await paused.isVisible());
+  await page.evaluate(() => { window.fake.levels.paused = true; });
+  await paused.waitFor();
+  await shoot('voice-paused');
+  assert.ok(!await usual.isVisible());
+  assert.equal(await top(), before, 'nothing jumps');
+  await page.evaluate(() => { window.fake.levels.paused = false; });
+  await usual.waitFor();
+
+  await skip.click();
+  const { main, backup } = (await settings()).effects;
+  assert.deepEqual([main.skipSounds, main.noise, backup.skipSounds], [false, { on: false, strength: 85 }, true]);
+});
+
 test('effects say and show what they do', async () => {
   await tab('Voice');
   for (const name of ['Noise removal', 'Gate', 'EQ', 'Compressor']) await button(name).click();
@@ -401,7 +427,7 @@ test('effects say and show what they do', async () => {
   await text('+6 dB').waitFor();
   await text('−2 dB').waitFor();
   await slider('Remove rumble below').fill('0');
-  await text('Off').waitFor();
+  await page.getByText('Off', { exact: true }).waitFor();
   assert.equal(await slider('Remove rumble below').getAttribute('aria-valuetext'), 'Off');
   assert.deepEqual((await settings()).effects.main.eq, { on: true, lowCutHz: 0, bassDb: -2, middleDb: 0, trebleDb: 6 });
 

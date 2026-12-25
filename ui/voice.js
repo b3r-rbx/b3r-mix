@@ -3,7 +3,7 @@
 import { hearMyself, lowerSound } from './controls.js';
 import { $, el, icon, keyed, meter, press, set, setText, slider, toggle } from './dom.js';
 import { inShort } from './known.js';
-import { FRIENDS, MIC, OUTPUTS, REPLAY, STREAM, channels, decibels, effects, falling, heard, isMuted, isUsed, micInUse, nameOfChannel, onChange, screen, setDuck, setEffect, view } from './state.js';
+import { FRIENDS, MIC, OUTPUTS, REPLAY, STREAM, channels, decibels, effects, falling, heard, isMuted, isUsed, micInUse, nameOfChannel, onChange, screen, setDuck, setEffect, setEffects, view } from './state.js';
 import { startTrial } from './trial.js';
 
 /** What a slider says: its value with a unit, such as "+3 dB". */
@@ -119,7 +119,8 @@ const cards = EFFECTS.map(({ id, name, note, axis, draw, sliders }) => {
 const words = (title, note) => el('span', {}, el('span', { className: 'strong' }, title), el('span', { className: 'note' }, note));
 const level = meter(), fall = falling();
 $('mic-level').append(level.node);
-$('mic-level').after(hearMyself(words('Hear myself', 'Live in your headphones, with the effects')));
+const skip = toggle(words('Skip Voicemod’s soundboard', 'The effects pause while it plays a sound'), () => setEffects(({ skipSounds }) => ({ skipSounds: !skipSounds })), { ariaLabel: 'Skip Voicemod’s soundboard' });
+$('mic-level').after(hearMyself(words('Hear myself', 'Live in your headphones, with the effects')), skip.node);
 /** What is closest to your voice alone. */
 const testable = () => [FRIENDS, REPLAY, STREAM].find((o) => isUsed(OUTPUTS[o]));
 $('try-voice').addEventListener('click', () => startTrial(testable()));
@@ -144,8 +145,12 @@ onChange(() => {
   const { settings } = view;
   const mic = micInUse();
   const name = mic ? inShort(mic.name) : 'your mic';
-  setText($('voice-note'), name === 'Voicemod' ? 'These settings are for Voicemod. If they cut into its effects, turn off noise removal and the gate.'
+  const isVoicemod = name === 'Voicemod';
+  setText($('voice-note'), isVoicemod ? 'These settings are for Voicemod. If they cut into its effects, turn off noise removal and the gate.'
     : `These settings are for ${name}.${settings.mics.backup ? ' Your other mic has its own.' : ''}`);
+  skip.node.hidden = !isVoicemod;
+  skip.show(effects().skipSounds);
+  $('paused-note').hidden = !isVoicemod || !effects().skipSounds;
   cards.forEach((card) => card.show(effects()[card.id]));
   $('try-voice').disabled = testable() === undefined;
   ducked.show(channels().filter(({ id }) => id !== MIC));
@@ -159,6 +164,7 @@ let voice = -Infinity;
 export function showVoiceLevels() {
   if (screen !== 'voice') return;
   level.show(fall(isMuted(MIC) ? 0 : heard.channels[MIC]));
+  $('voice').classList.toggle('paused', heard.paused);
   voice = Math.max(decibels(heard.inputs[Number(view.settings.source === 'backup')]), voice - 2.5);
   const { now } = cards.find(({ id }) => id === 'gate');
   set(now, 'd', `M232 140V${ofGate(voice)}`);

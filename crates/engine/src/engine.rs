@@ -81,6 +81,8 @@ pub struct Meters {
     pub channels: [f32; CHANNELS],
     pub outputs: [f32; OUTPUTS],
     pub ducked: bool,
+    /// Whether the voice effects pause, because Voicemod plays a sound.
+    pub paused: bool,
     pub trial: Option<trial::Report>,
 }
 
@@ -138,6 +140,8 @@ pub(crate) struct Shared {
     output_peaks: [Peak; OUTPUTS],
     ducked: AtomicBool,
     duck_gain: AtomicU32,
+    /// Lets the mic in use through without its effects.
+    pub pause_effects: AtomicBool,
     /// Where a copy of one mix goes while it's tested.
     pub tap: Mutex<Option<(usize, Arc<Ring>)>>,
     /// Only for the headphones.
@@ -184,6 +188,7 @@ impl Engine {
             output_peaks: Default::default(),
             ducked: AtomicBool::new(false),
             duck_gain: AtomicU32::new(1f32.to_bits()),
+            pause_effects: AtomicBool::new(false),
             tap: Mutex::default(),
             playback: Ring::default(),
             hush: AtomicBool::new(false),
@@ -271,6 +276,7 @@ impl Engine {
             channels: std::array::from_fn(|i| s.channel_peaks[i].take()),
             outputs: std::array::from_fn(|i| s.output_peaks[i].take()),
             ducked: s.ducked.load(Ordering::Relaxed),
+            paused: s.pause_effects.load(Ordering::Relaxed),
             trial: self.trial.as_ref().map(Trial::report),
         }
     }
@@ -333,7 +339,8 @@ fn mix_forever(shared: &Shared) {
         shared.playback.pop_into(&mut playback, BLOCK);
         for_you = SILENCE;
         for_you[..playback.len()].copy_from_slice(&playback);
-        let levels = mixer.process(&inputs, &for_you, &settings, &mut outputs);
+        let paused = shared.pause_effects.load(Ordering::Relaxed);
+        let levels = mixer.process(&inputs, &for_you, &settings, paused, &mut outputs);
         for (ring, block) in shared.outputs.iter().zip(&outputs) {
             ring.push(block);
         }

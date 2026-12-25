@@ -60,6 +60,9 @@ button.link { min-height: 0; padding: 0; border-radius: 2px; background: none; f
 
 /* A part that only holds others, and has no place of its own */
 .parts { display: contents; }
+/* Texts that take turns in the same place, so that nothing around them moves */
+.turns { display: grid; }
+.turns > * { grid-area: 1 / 1; }
 
 .strong { font-weight: 500; }
 .note { font-size: 13px; font-weight: 400; color: var(--note); }
@@ -210,6 +213,9 @@ button[aria-expanded=true] { background: var(--open) !important; }
 #open-voice { margin-left: auto; }
 
 /* Voice */
+#voice:not(.paused) #paused-note, #voice.paused #voice-note { visibility: hidden; }
+.chain { transition: opacity .15s; }
+.paused .chain { opacity: .4; }
 .chain { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.8fr) minmax(0, 1fr); }
 .effect { padding: 14px 16px 18px; }
 .effect .toggle { min-height: 32px; }

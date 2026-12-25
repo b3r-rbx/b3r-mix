@@ -27,6 +27,10 @@ Steam was already using it. Uninstalling b3r Mix takes its cables away.
 **Replays.** NVIDIA records everything you hear plus one mic. The cable "b3r Mix Replay" has
 your voice the way friends hear it, and never another sound. So nothing is in a replay twice.
 
+**Voicemod.** Its soundboard comes out of the same mic as your voice, so the voice effects
+would change both. But Voicemod also plays each sound to you. b3r Mix watches the level that
+Windows shows for that, and the effects pause for as long as there is one.
+
 **Updates.** b3r Mix looks for `latest.json` in the newest
 [release](https://github.com/b3r-rbx/b3r-mix/releases). It installs a new version only if the
 signature fits to the key that it was built with, and to the version that it says it is.

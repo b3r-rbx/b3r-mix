@@ -9,6 +9,7 @@ use crate::mixer::volume_gain;
 use crate::model::{Input, Settings, HEADPHONES, INPUTS, STREAM, VOICE};
 use crate::programs::Program;
 use crate::ring::Ring;
+use crate::soundboard::Soundboard;
 use crate::{Frame, SAMPLE_RATE};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -68,6 +69,7 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
         let mut inputs: [Input; INPUTS] = Default::default();
         let mut players = Players::default();
         let mut recorders = Recorders::default();
+        let mut soundboard = Soundboard::default();
         let mut looked = None::<Instant>;
         let mut stopping = Vec::new();
 
@@ -78,6 +80,7 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
                 looked = Some(Instant::now());
                 let now = sessions.list();
                 let processes = backend::processes();
+                soundboard.follow(&now, &processes);
                 let others = channels.iter().zip(&inputs).filter(|(_, input)| **input == Input::Others);
                 let quiet: Vec<u32> = others.flat_map(|(channel, _)| channel.quiet()).collect();
                 let recorders = recorders.update(&now, &processes, &quiet);
@@ -107,6 +110,8 @@ pub fn start(shared: Arc<Shared>, statuses: Arc<Statuses>, file: PathBuf) -> Joi
                 stopping.retain(|thread: &JoinHandle<()>| !thread.is_finished());
             }
 
+            let paused = settings.skips_sounds() && soundboard.plays();
+            shared.pause_effects.store(paused, Ordering::Relaxed);
             for (slot, channel) in channels.iter_mut().enumerate() {
                 let step = if heard_elsewhere(slot, &settings) { GENTLE_DB } else { QUICK_DB };
                 let next = level::toward(channel.level, wanted(slot, &settings, &shared), step);

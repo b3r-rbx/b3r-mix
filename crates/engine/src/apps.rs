@@ -38,9 +38,7 @@ pub fn divide(
 ) -> [Option<Share>; INPUTS] {
     let mut shares: [Option<Share>; INPUTS] = Default::default();
     let mut taken = tree(all, own);
-    for process in all.iter().filter(|p| Program::of(&p.exe).is_some_and(Program::is_audio_tool)) {
-        taken.extend(tree(all, process.pid));
-    }
+    taken.extend(belonging_to(all, Program::is_audio_tool));
     let chosen: Vec<&str> = inputs
         .iter()
         .filter_map(|input| match input {
@@ -152,6 +150,13 @@ fn family(all: &[Process], root: u32, belongs: impl Fn(&Process) -> bool) -> Has
         }
     }
     found
+}
+
+/// The processes of these programs. A browser that one of them opened, for example to sign
+/// in, isn't a part of it.
+pub fn belonging_to(all: &[Process], wanted: impl Fn(Program) -> bool) -> HashSet<u32> {
+    let wanted = all.iter().filter(|p| Program::of(&p.exe).is_some_and(&wanted));
+    wanted.flat_map(|p| family(all, p.pid, |p| !is_browser(&p.exe))).collect()
 }
 
 /// Apps such as Discord run as many processes with one name. These are the ones that
@@ -284,9 +289,15 @@ mod tests {
 
     #[test]
     fn obs_and_voicemod_never_count_as_another_app() {
-        let all = processes(&[(40, 1, "obs64.exe"), (50, 1, "VoicemodV3.exe"), (51, 50, "helper.exe")]);
-        let shares = divide(&all, &[40, 50, 51], &usual(), OWN);
+        let all = processes(&[
+            (40, 1, "obs64.exe"),
+            (50, 1, "VoicemodV3.exe"),
+            (51, 50, "helper.exe"),
+            (52, 50, "chrome.exe"),
+        ]);
+        let shares = divide(&all, &[40, 50, 51, 52], &usual(), OWN);
         assert!(roots(&shares, 2).is_empty());
+        assert_eq!(roots(&shares, 5), [52], "the browser it opened to sign in is still one");
     }
 
     #[test]

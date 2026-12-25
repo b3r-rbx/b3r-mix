@@ -181,6 +181,7 @@ mod tests {
         let on = |e: &crate::model::Cleanup| [e.noise.on, e.gate.on, e.eq.on, e.comp.on];
         assert_eq!(on(&s.effects.main), [true, true, false, true]);
         assert_eq!(on(&s.effects.backup), [true, false, false, false]);
+        assert!(s.skips_sounds(), "this one is new");
         assert_eq!(s.muted, [CHAT].into());
         assert_eq!(s.duck, Duck { on: true, to: 50, channels: [MUSIC].into() });
         let hotkeys: Vec<_> = s.hotkeys.iter().map(|h| (h.job, h.keys.as_str())).collect();

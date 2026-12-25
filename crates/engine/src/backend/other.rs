@@ -46,6 +46,7 @@ pub fn listen(_: u32, _: &Run, _: impl FnMut(&mut [Frame], Instant)) -> Result<(
 #[derive(Clone, Default)]
 pub struct Session {
     pub pid: u32,
+    pub device: String,
     pub app: String,
     pub id: String,
     pub level: Arc<Mutex<f32>>,

@@ -20,6 +20,8 @@ pub(super) unsafe fn take(text: PWSTR) -> String {
 #[derive(Clone)]
 pub struct Session {
     pub pid: u32,
+    /// The name of the device.
+    pub device: String,
     /// The same every time this app plays on this device. Windows remembers the
     /// volume under it, even when the app is closed.
     pub app: String,
@@ -66,6 +68,7 @@ impl IAudioSessionNotification_Impl for NewSession_Impl {
 }
 
 struct Device {
+    name: String,
     manager: IAudioSessionManager2,
     notification: IAudioSessionNotification,
 }
@@ -120,10 +123,11 @@ impl Sessions {
 
 impl Device {
     unsafe fn open(device: &IMMDevice, news: &Arc<AtomicBool>) -> Result<Self> {
+        let name = wasapi::Device::from_immdevice(device.clone()).and_then(|d| d.get_friendlyname());
         let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let notification: IAudioSessionNotification = NewSession(news.clone()).into();
         manager.RegisterSessionNotification(&notification)?;
-        Ok(Self { manager, notification })
+        Ok(Self { name: name.unwrap_or_default(), manager, notification })
     }
 
     unsafe fn sessions(&self, found: &mut Vec<Session>) -> Result<()> {
@@ -138,6 +142,7 @@ impl Device {
             }
             found.push(Session {
                 pid: session.GetProcessId()?,
+                device: self.name.clone(),
                 app: take(session.GetSessionIdentifier()?),
                 id: take(session.GetSessionInstanceIdentifier()?),
                 volume: session.cast()?,

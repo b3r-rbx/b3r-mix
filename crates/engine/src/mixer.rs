@@ -56,17 +56,18 @@ pub fn volume_gain(volume: u8) -> f32 {
 
 impl Mixer {
     /// `inputs` is in the order of [`Settings::inputs`]. `for_you` is only heard in the
-    /// headphones.
+    /// headphones. With `bypass` the mic in use goes without its effects.
     pub fn process(
         &mut self,
         inputs: &[Block; INPUTS],
         for_you: &Block,
         settings: &Settings,
+        bypass: bool,
         outputs: &mut [Block; OUTPUTS],
     ) -> Levels {
         let mut levels = Levels { inputs: std::array::from_fn(|i| peak(&inputs[i])), ..Levels::default() };
 
-        let mic = self.mic(&inputs[0], &inputs[1], settings);
+        let mic = self.mic(&inputs[0], &inputs[1], settings, bypass);
         let mic_heard = [STREAM, VOICE, REPLAY].iter().any(|output| settings.volume(MIC, *output).is_some());
         let talking = self.voice.process(&mic) && mic_heard && settings.duck.on;
         levels.duck_gain = self.ducker.next(talking, volume_gain(settings.duck.to));
@@ -97,7 +98,7 @@ impl Mixer {
     }
 
     /// The chosen mic with its effects. The other one costs nothing while unused.
-    fn mic(&mut self, main: &Block, backup: &Block, settings: &Settings) -> Block {
+    fn mic(&mut self, main: &Block, backup: &Block, settings: &Settings, bypass: bool) -> Block {
         let target = match settings.source {
             MicSource::Main => 0.0,
             MicSource::Backup => 1.0,
@@ -116,7 +117,7 @@ impl Mixer {
                 continue;
             }
             let mut block = *input;
-            chain.process(&mut block, settings.effects.get(source));
+            chain.process(&mut block, settings.effects.get(source), bypass && source == settings.source);
             add(&mut out, &block, from, to);
         }
         out
@@ -162,7 +163,7 @@ mod tests {
         let mut outputs = [SILENCE; OUTPUTS];
         let mut levels = Levels::default();
         for _ in 0..blocks {
-            levels = mixer.process(&inputs, &SILENCE, settings, &mut outputs);
+            levels = mixer.process(&inputs, &SILENCE, settings, false, &mut outputs);
         }
         (outputs.map(|o| o[BLOCK - 1][0]), levels)
     }
@@ -255,6 +256,25 @@ mod tests {
     }
 
     #[test]
+    fn the_mic_in_use_can_go_without_its_effects() {
+        let mut s = no_duck();
+        s.effects.main.gate = Gate { on: true, threshold_db: -10, release_ms: 50 };
+        let mut mixer = Mixer::default();
+        let mut inputs = [SILENCE; INPUTS];
+        inputs[0] = [[0.1; 2]; BLOCK];
+        let mut outputs = [SILENCE; OUTPUTS];
+        let mut hear = |bypass| {
+            for _ in 0..400 {
+                mixer.process(&inputs, &SILENCE, &s, bypass, &mut outputs);
+            }
+            [STREAM, VOICE, REPLAY].map(|output| outputs[output][BLOCK - 1][0])
+        };
+        assert!(hear(false).iter().all(|heard| close(*heard, 0.0)));
+        assert!(hear(true).iter().all(|heard| close(*heard, 0.081)));
+        assert!(hear(false).iter().all(|heard| close(*heard, 0.0)));
+    }
+
+    #[test]
     fn mute_silences_a_channel_everywhere() {
         let mut s = no_duck();
         s.apply(Action::ToggleMute { channel: GAME });
@@ -289,7 +309,7 @@ mod tests {
             }
             let mut levels = Levels::default();
             for _ in 0..blocks {
-                levels = mixer.process(&inputs, &SILENCE, s, &mut outputs);
+                levels = mixer.process(&inputs, &SILENCE, s, false, &mut outputs);
             }
             (outputs[HEADPHONES][BLOCK - 1][0], levels)
         };
@@ -335,7 +355,7 @@ mod tests {
         let mut outputs = [SILENCE; OUTPUTS];
         let mut heard = Vec::new();
         for _ in 0..4 {
-            mixer.process(&inputs, &SILENCE, &s, &mut outputs);
+            mixer.process(&inputs, &SILENCE, &s, false, &mut outputs);
             heard.extend(outputs[HEADPHONES]);
         }
         let jump = heard.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
@@ -347,7 +367,7 @@ mod tests {
     fn a_test_is_only_heard_in_the_headphones() {
         let mut outputs = [SILENCE; OUTPUTS];
         let recording = [[0.3; 2]; BLOCK];
-        Mixer::default().process(&[SILENCE; INPUTS], &recording, &no_duck(), &mut outputs);
+        Mixer::default().process(&[SILENCE; INPUTS], &recording, &no_duck(), false, &mut outputs);
         assert_eq!(outputs, [recording, SILENCE, SILENCE, SILENCE]);
     }
 }

@@ -113,12 +113,14 @@ pub struct Equalizer {
 
 /// The voice effects.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Cleanup {
     pub noise: Noise,
     pub gate: Gate,
     pub eq: Equalizer,
     pub comp: Compressor,
+    /// Whether they pause while Voicemod plays a sound into its mic.
+    pub skip_sounds: bool,
 }
 
 impl Default for Cleanup {
@@ -134,6 +136,7 @@ impl Cleanup {
         gate: Gate { on: false, threshold_db: -45, release_ms: 250 },
         eq: Equalizer { on: false, low_cut_hz: 80, bass_db: -2, middle_db: 0, treble_db: 3 },
         comp: Compressor { on: false, amount: 50, boost_db: 4 },
+        skip_sounds: true,
     };
 
     fn limited(mut self) -> Self {
@@ -224,6 +227,17 @@ pub struct Hotkey {
 pub struct DeviceRef {
     pub id: String,
     pub name: String,
+}
+
+impl DeviceRef {
+    pub fn is_voicemod(&self) -> bool {
+        is_voicemod(&self.name)
+    }
+}
+
+/// Whether Voicemod made the device with this name.
+pub fn is_voicemod(device: &str) -> bool {
+    device.to_lowercase().contains("voicemod")
 }
 
 /// Where a channel's sound comes from.
@@ -748,6 +762,12 @@ impl Settings {
         cell.on.then_some(cell.vol)
     }
 
+    /// Whether the voice effects pause while there is a sound of Voicemod in the mic in use.
+    pub fn skips_sounds(&self) -> bool {
+        let mic = self.mics.get(self.source).as_ref();
+        mic.is_some_and(DeviceRef::is_voicemod) && self.effects.get(self.source).skip_sounds
+    }
+
     /// Whether b3r Mix only sets how loud this channel is in the headphones.
     pub fn plays_itself(&self, channel: usize) -> bool {
         self.channel(channel).is_some_and(|c| c.from.plays_itself())
@@ -960,6 +980,22 @@ mod tests {
         assert!(!s.changed(), "they don't belong to a preset");
         assert_eq!(s.effects.main.gate.release_ms, 1000, "kept within range");
         assert!(!s.effects.backup.gate.on);
+    }
+
+    #[test]
+    fn effects_only_pause_for_the_sounds_of_voicemod() {
+        let mut s = settings();
+        assert!(!s.skips_sounds());
+        let voicemod = device("Microphone (Voicemod Virtual Audio Device (WDM))");
+        s.apply(Action::SetMic { mic: MicSource::Main, device: Some(voicemod) });
+        s.apply(Action::SetMic { mic: MicSource::Backup, device: Some(device("USB mic")) });
+        assert!(s.skips_sounds());
+        s.apply(Action::UseMic { mic: MicSource::Backup });
+        assert!(!s.skips_sounds());
+        s.apply(Action::UseMic { mic: MicSource::Main });
+        let effects = Cleanup { skip_sounds: false, ..s.effects.main };
+        s.apply(Action::SetEffects { mic: MicSource::Main, effects });
+        assert!(!s.skips_sounds(), "somebody wants them on everything");
     }
 
     #[test]

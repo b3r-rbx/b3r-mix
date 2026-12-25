@@ -82,10 +82,9 @@ export const setCell = (channel, output, patch) => act(() => {
   return { type: 'setCell', channel, output, cell: { ...now, ...patch(now) } };
 });
 
-export const setEffect = (id, patch) => act(() => {
-  const mic = view.settings.source, now = effects();
-  return { type: 'setEffects', mic, effects: { ...now, [id]: { ...now[id], ...patch(now[id]) } } };
-});
+/** Changes the effects of the mic in use. */
+export const setEffects = (patch) => act(() => ({ type: 'setEffects', mic: view.settings.source, effects: { ...effects(), ...patch(effects()) } }));
+export const setEffect = (id, patch) => setEffects((now) => ({ [id]: { ...now[id], ...patch(now[id]) } }));
 
 export const setDuck = (patch) => act(() => ({ type: 'setDuck', duck: { ...view.settings.duck, ...patch(view.settings.duck) } }));
 

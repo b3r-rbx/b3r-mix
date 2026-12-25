@@ -15,8 +15,8 @@ headphones, what your stream gets, and what your friends hear in voice chat.
   of its own, so nothing echoes and nothing is in there twice.
 - **Any mic or voice changer**, with a second one as a backup that is one click or one
   hotkey away.
-- **A better voice.** Noise removal, a gate, an equalizer and a compressor. The music can
-  step back while you talk.
+- **A better voice.** Noise removal, a gate, an equalizer and a compressor. They leave the
+  soundboard of Voicemod alone, and the music can step back while you talk.
 - **A test button.** It records five seconds of what others get, and plays them to you.
 - **A guide for your apps.** It shows what to choose in Discord, OBS, Roblox, TeamSpeak and
   others, and tells you when one of them uses the wrong mic.

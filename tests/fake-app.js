@@ -4,7 +4,7 @@
   /** Below zero it's off, and this loud once it's switched on. */
   const row = (...volumes) => volumes.map((vol) => ({ on: vol > 0, vol: Math.abs(vol) }));
   const NEW = row(80, -60, -40);
-  const effects = (noise) => ({ noise: { on: noise, strength: 85 }, gate: { on: false, thresholdDb: -45, releaseMs: 250 }, eq: { on: false, lowCutHz: 80, bassDb: -2, middleDb: 0, trebleDb: 3 }, comp: { on: false, amount: 50, boostDb: 4 } });
+  const effects = (noise) => ({ noise: { on: noise, strength: 85 }, gate: { on: false, thresholdDb: -45, releaseMs: 250 }, eq: { on: false, lowCutHz: 80, bassDb: -2, middleDb: 0, trebleDb: 3 }, comp: { on: false, amount: 50, boostDb: 4 }, skipSounds: true });
   const app = (exe, name) => ({ kind: 'app', exe, name });
   const mix = (...rows) => Object.fromEntries(rows.map((volumes, id) => [id, row(...volumes)]));
   const device = (name) => ({ id: name, name });
@@ -39,7 +39,7 @@
     calls: [],
     /** What `installed` finds. */
     programs: ['Discord', 'Spotify', 'Roblox Player', 'OBS Studio (64bit)', 'NVIDIA App', 'Steam', 'VLC media player'],
-    levels: { inputs: [0.3, 0.2, ...none.slice(2)], channels: [0.3, 0.25, 0.1, 0.05, 0.15, ...none.slice(6)], outputs: [0.2, 0.35, 0.3, 0.3], ducked: false, trial: null },
+    levels: { inputs: [0.3, 0.2, ...none.slice(2)], channels: [0.3, 0.25, 0.1, 0.05, 0.15, ...none.slice(6)], outputs: [0.2, 0.35, 0.3, 0.3], ducked: false, paused: false, trial: null },
     /** Why commands that change something in Windows fail, if they should. */
     refuse: null,
     /** What's wrong, the most important first, with a key each. */
