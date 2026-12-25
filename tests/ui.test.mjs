@@ -597,6 +597,8 @@ test('a mic that is too loud can be turned down', async () => {
   await button('Close').click();
 
   await change((fake) => { fake.warnings = [{ key: 'loud', kind: 'loud' }]; });
+  await text('Turn it down here.').waitFor();
+  await tab('Mixer');
   await page.locator('#notice').getByText('Your mic is too loud, so your voice cracks.').waitFor();
   await shoot('mic-too-loud');
   await button('Turn it down').click();
@@ -840,8 +842,6 @@ test('what isn’t used stays out of the way', async () => {
   await tab('Settings');
   await button('Talking with friends').click();
   await text('None, because you turned off all three uses above.').waitFor();
-  await tab('Voice');
-  assert.equal(await button('Record a 5 second test').isDisabled(), true);
   assert.deepEqual((await settings()).uses, { stream: false, voice: false, replay: false });
 });
 

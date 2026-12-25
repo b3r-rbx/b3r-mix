@@ -364,7 +364,7 @@ test('the effects leave the soundboard of Voicemod alone', async () => {
   const skip = 'Skip Voicemod’s soundboard', effects = ['Noise removal', 'Gate', 'EQ'];
   await slider('Strength').fill('100');
   await slider('Opens at').fill('-10');
-  await slider('Middle').fill('-12');
+  await slider('1000 Hz').fill('-12');
   // Sounds of 50 ms, so far apart that each has to be noticed anew.
   const sounds = await pretend('VoicemodV3.exe', 'beep', headphones, 90, 0.8);
   const lengths = async () => probe('lengths', 'recording', await recordable('b3r Mix Voice'), 6, 1000, 0.2);
@@ -387,6 +387,119 @@ test('the effects leave the soundboard of Voicemod alone', async () => {
   assert.ok(skipped.length > 4 && skipped.every((ms) => ms > 45), 'all of them come out whole');
   assert.ok(changed.every((ms) => ms < 10), 'the effects would have changed them');
   assert.ok(after[700] < 0.001, 'the gate is back afterwards');
+});
+
+/** Makes the cable that stands in for a mic look like a real one. */
+const useRealMic = async (name = 'Microphone (USB mic)') => {
+  const { id } = (await probe('list')).recording.find(({ name }) => name === mic);
+  await act({ type: 'setMic', mic: 'main', device: { id, name } });
+};
+const view = () => page.evaluate(async () => (await import('/state.js')).view);
+
+test('a key opens the mic in every app at once', async () => {
+  await button('Backup mic').click();
+  await tab('Voice');
+  await turn('Noise removal', false);
+  await button('Push to talk').click();
+  await page.keyboard.press('F8');
+  await text('Hold F8 to talk').waitFor();
+  await text('Your mic is closed').waitFor();
+  const closed = await hear('b3r Mix Voice', 700);
+  // Held down from outside of the app, as in a game.
+  const hold = spawn('powershell', ['-NoProfile', '-Command', `
+    $keys = Add-Type -Name Keys -Namespace Test -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);'
+    $keys::keybd_event(0x77, 0, 0, [UIntPtr]::Zero); Start-Sleep 9; $keys::keybd_event(0x77, 0, 2, [UIntPtr]::Zero)`], { stdio: 'inherit' });
+  await text('Your mic is open').waitFor();
+  await shoot('live-push-to-talk');
+  const held = await hear('b3r Mix Voice', 700);
+  await text('Your mic is closed').waitFor();
+  const after = await hear('b3r Mix Voice', 700);
+  hold.kill();
+  await button('Always').click();
+  console.log(`b3r Mix with push to talk: ${JSON.stringify({ closed: closed[700], held: held[700], after: after[700] })}`);
+  assert.ok(closed[700] < 0.001 && after[700] < 0.001);
+  about(held[700], 0.2 * 0.64 * 0.81);
+  assert.ok(held.broken <= 1, `${held.broken} breaks in 4 seconds`);
+});
+
+test('the level of the mic changes in Windows', async () => {
+  await useRealMic();
+  await tab('Voice');
+  const level = slider('Level of your mic');
+  await until('the level', async () => await level.inputValue() === '100');
+  await sleep(1000);
+  const before = (await meters()).inputs[0];
+  await level.fill('50');
+  await until('the change', async () => (await view()).micLevel === 50);
+  await sleep(1500);
+  await meters();
+  await sleep(500);
+  const half = (await meters()).inputs[0];
+  await level.fill('100');
+  console.log(`b3r Mix with the mic at 100 and at 50: ${before} and ${half}`);
+  about(before, 0.2 * 0.64);
+  assert.ok(half < before * 0.7 && half > 0.001);
+  await act({ type: 'setMic', mic: 'main', device: null });
+});
+
+test('a mic that is too loud is noticed, and can be turned down', async () => {
+  await useRealMic();
+  await tab('Mixer');
+  await sleep(6000);
+  assert.ok(!await text('so your voice cracks').isVisible(), 'a normal one is fine');
+  const loud = await pretend('fake-voice.exe', 'tone', headphones, 300, 3, 40);
+  await button('Mute Game everywhere').click();
+  await text('Your mic is too loud, so your voice cracks.').waitFor();
+  await shoot('live-too-loud');
+  await button('Turn it down').click();
+  await until('the change', async () => (await view()).micLevel < 95);
+  const { micLevel } = await view();
+  loud.kill();
+  await tab('Voice');
+  await slider('Level of your mic').fill('100');
+  await tab('Mixer');
+  await button('Unmute Game everywhere').click();
+  await until('the end of the warning', async () => !await text('so your voice cracks').isVisible());
+  console.log(`b3r Mix turned the mic down to ${micLevel}`);
+  await act({ type: 'setMic', mic: 'main', device: null });
+});
+
+test('clear voice sets the effects, and the recording plays with and without them', async () => {
+  // Like a voice changer, or its tones would count as noise.
+  await useRealMic('Microphone (Voicemod Virtual Audio Device (WDM))');
+  await choose('You', headphones);
+  await until('playing to the headphones', async () => (await status()).outputs[0].state === 'running');
+  const effects = async () => (await view()).settings.effects.main;
+  const before = await effects();
+  await tab('Voice');
+  const voice = await pretend('fake-voice.exe', 'beep', headphones, 60, 0.3);
+  await button('Clear voice').click();
+  await text('Done. This is how others hear you now.').waitFor();
+  await shoot('live-clear-voice');
+  const { eq, comp, auto, ess } = await effects();
+  assert.ok([eq, comp, auto, ess].every(({ on }) => on));
+  await button('Undo').click();
+  await until('the old effects', async () => JSON.stringify(await effects()) === JSON.stringify(before));
+
+  await button('Before and after').click();
+  await text('This is you, over and over.').waitFor();
+  voice.kill();
+  await button('Natural').click();
+  await slider('1000 Hz').fill('-12');
+  await sleep(1500);
+  const after = await probe('listen', 'recording', mic, 5, 1000);
+  await button('Without').click();
+  await sleep(1000);
+  const plain = await probe('listen', 'recording', mic, 5, 1000);
+  await shoot('live-before-and-after');
+  await page.keyboard.press('Escape');
+  console.log(`b3r Mix plays the recording: ${JSON.stringify({ after, plain })}, set by Clear voice: ${JSON.stringify({ comp, auto })}`);
+  // 12 dB is four times.
+  assert.ok(plain[1000] > 3 * after[1000], `${plain[1000]} and ${after[1000]}`);
+  await act({ type: 'setEffects', mic: 'main', effects: before });
+  await act({ type: 'setMic', mic: 'main', device: null });
+  await tab('Mixer');
+  await choose('You', 'Nothing');
 });
 
 test('replays have every sound exactly once, even with music for friends', async () => {

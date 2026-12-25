@@ -23,8 +23,21 @@ pub fn bring_up_to_date(mut saved: Value) -> Value {
     saved
 }
 
+/// Adds what versions before 1.1 have to find, in case someone goes back to one.
+pub fn also_for_older(settings: &mut Value) {
+    for mic in ["main", "backup"] {
+        let eq = &mut settings["effects"][mic]["eq"];
+        for (name, band) in [("bassDb", 1), ("middleDb", 4), ("trebleDb", 7)] {
+            eq[name] = eq["bands"][band].clone();
+        }
+    }
+}
+
 /// Until version 1.1 the equalizer had three sliders.
 fn add_bands(eq: &mut Value) {
+    if eq["bands"].is_array() {
+        return;
+    }
     let db = |name: &str| eq[name].as_i64().map(|db| db.clamp(-12, 12) as i8);
     match (db("bassDb"), db("middleDb"), db("trebleDb")) {
         // Nobody ever used it, so it can start with what is usual now.
@@ -269,6 +282,10 @@ mod tests {
         assert!(e.eq.bands[..4].iter().all(|db| db.abs() <= 1) && e.eq.bands[7] >= 5, "{:?}", e.eq.bands);
         assert_eq!((e.comp.amount, e.comp.boost_db, e.comp.attack_ms, e.comp.release_ms), (30, 7, 5, 140));
         assert!(!e.pop.on && !e.ess.on && !e.auto.on && !e.skip_sounds, "nothing new starts by itself");
+        let saved: Value = serde_json::from_str(&new.to_json()).unwrap();
+        let eq = &saved["effects"]["main"]["eq"];
+        assert!(eq["bassDb"].is_i64() && eq["middleDb"].is_i64() && eq["trebleDb"].is_i64(), "the way back");
+        assert_eq!(Settings::from_json(&new.to_json()).unwrap(), new);
         assert_eq!((new.talk, new.profiles, new.presets), (usual.talk, usual.profiles, usual.presets));
     }
 

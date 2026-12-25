@@ -124,19 +124,19 @@ const EFFECTS = [
     { key: 'seconds', label: 'Follows within', min: 1, max: 10, text: amount(' s'), expert: true },
   ] },
   { id: 'ess', name: 'De-esser', note: 'Softens sharp “s” and “sh” sounds.', small: true, sliders: [
-    { key: 'strength', label: 'Strength', min: 0, max: 100, text: percent },
+    { key: 'strength', label: 'Strength', said: 'Strength of the de-esser', min: 0, max: 100, text: percent },
     { key: 'fromHz', label: 'Works above', min: 3000, max: 9000, step: 100, text: (hz) => `${(hz / 1000).toFixed(1)} kHz`, expert: true },
   ] },
   { id: 'pop', name: 'Pop filter', note: 'Takes out the thump when a “p” or “b” blows into your mic.', small: true, sliders: [
-    { key: 'strength', label: 'Strength', min: 0, max: 100, text: percent },
+    { key: 'strength', label: 'Strength', said: 'Strength of the pop filter', min: 0, max: 100, text: percent },
   ] },
 ];
 
-/** A slider with its name and what it's set to. */
-function setting({ label, text, expert = false, ...range }, onmove) {
+/** A slider with its name and what it's set to. `said` is for screen readers. */
+function setting({ label, said = label, text, expert = false, ...range }, onmove) {
   const number = el('span', { className: 'number' });
   const say = (value) => { setText(number, text(value)); set(control.input, 'aria-valuetext', text(value)); };
-  const control = slider({ ...range, label, onmove: (value) => { say(value); return onmove(value); } });
+  const control = slider({ ...range, label: said, onmove: (value) => { say(value); return onmove(value); } });
   return {
     node: el('div', { className: `setting ${expert ? 'expert' : ''}` }, el('div', { className: 'line' }, el('span', {}, label), number), control.node),
     show: (value) => { control.set(value); say(value); },
@@ -280,7 +280,7 @@ onChange(() => {
   inWindows.node.hidden = view.micLevel === null;
   if (view.micLevel !== null) inWindows.show(view.micLevel);
   setText(levelName, `Level of ${view.realMic ? inShort(view.realMic) : 'your mic'} in Windows`);
-  setText(problem, levelProblem);
+  setText(problem, levelProblem || (view.notice?.kind === 'loud' ? 'Your mic is too loud, so your voice cracks. Turn it down here.' : ''));
   ducked.show(channels().filter(({ id }) => id !== MIC));
   duckTo.show(settings.duck.to);
   drawDuck(settings.duck);

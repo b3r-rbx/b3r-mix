@@ -19,8 +19,8 @@ function wait(on) {
   redraw();
 }
 
-const showWhen = segments($('talk-when'), (when) => {
-  setTalk({ when });
+const showWhen = segments($('talk-when'), async (when) => {
+  await setTalk({ when });
   if (when === 'always' || view.settings.talk.key) return wait(false);
   wait(true);
   $('pick-key').focus();

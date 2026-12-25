@@ -966,7 +966,9 @@ impl Settings {
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).expect("settings always serialize")
+        let mut saved = serde_json::to_value(self).expect("settings always serialize");
+        older::also_for_older(&mut saved);
+        serde_json::to_string_pretty(&saved).expect("settings always serialize")
     }
 
     /// Whatever the file says, everything here fits together after.

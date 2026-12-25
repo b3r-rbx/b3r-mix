@@ -11,7 +11,7 @@
 //!     probe mute <exe> <on|off>
 //!     probe cables <create|find|remove>
 //!
-//! `listen` prints how strong each tone is, in how many 20 ms pieces the first one
+//! A `tone` that is too loud gets cut off, as in a mic that is too loud. `listen` prints how strong each tone is, in how many 20 ms pieces the first one
 //! broke up, and how loud it hisses above all tones. `lengths` prints for how many
 //! milliseconds each sound of this pitch is louder than that. `delay` hears the beeps in two
 //! places and prints how many milliseconds later they reach the second one. `volume`
@@ -42,7 +42,7 @@ fn main() -> Result<(), String> {
         }
         ["tone", name, hz, volume, seconds] => {
             let (hz, volume) = (number(hz)?, number(volume)?);
-            play(name, number(seconds)?, move |time| (time * hz * TAU).sin() * volume)
+            play(name, number(seconds)?, move |time| ((time * hz * TAU).sin() * volume).clamp(-0.95, 0.95))
         }
         ["beep", name, seconds, every] => {
             let every = number(every)?;
