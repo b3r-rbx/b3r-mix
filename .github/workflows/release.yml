@@ -1,20 +1,22 @@
 name: Release
 
-# Puts the newest version into the public place, where people download it and where every
-# b3r Mix finds its updates. This never starts by itself. To release a version, open Actions
-# on GitHub, then Release, and press "Run workflow".
+# Puts the newest version on the page of this repository, where people download it and where
+# every b3r Mix finds its updates. This never starts by itself. To release a version, open
+# Actions on GitHub, then Release, and press "Run workflow".
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
   actions: read
+  contents: write
 
 jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,14 +25,12 @@ jobs:
       - name: Find the build that passed all tests
         id: build
         run: |
-          run=$(gh run list --workflow build.yml --branch main --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[0].databaseId // empty')
+          run=$(gh run list --workflow build.yml --branch main --event push --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[0].databaseId // empty')
           if [ -z "$run" ]; then
             echo "::error::The newest version has no build that passed all tests."
             exit 1
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ github.token }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -41,6 +41,3 @@ jobs:
 
       - name: Publish it
         run: release/publish.sh signed
-        env:
-          PLACE: b3r-rbx/b3r-mix-releases
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}

@@ -1,83 +1,69 @@
 # b3r Mix
 
-A simple audio mixer for streaming and gaming on Windows. It makes three separate mixes: one
-for your headphones, one for your stream, and one for your friends in voice chat.
+A simple audio mixer for streaming and gaming on Windows. You decide what plays in your
+headphones, what your stream gets, and what your friends hear in voice chat.
 
-[The page for the people who use it](release/page/README.md) says what it does and how to
-install it. They get it from [b3r-mix-releases](https://github.com/b3r-rbx/b3r-mix-releases),
-which is public. This repository with the code is private.
+**[Download b3r Mix](https://github.com/b3r-rbx/b3r-mix/releases/latest/download/b3r-mix-setup.exe)**, free, for Windows 10 and 11
 
-![The mixer](release/page/mixer.png)
+![The mixer, with a column for the mic, the game, music and more, and a slider in each for you, your stream and your friends](docs/mixer.png)
 
-## Make a new version
+## What it does
 
-1. Raise the version in `Cargo.toml`, and write what's new in `release/news.md`.
-2. Push to `main`. GitHub then builds the installer, runs all tests and signs it. Until here
-   nobody else gets it.
-3. When [Build](../../actions/workflows/build.yml) has a green tick, open
-   [Release](../../actions/workflows/release.yml) and press **Run workflow**. A minute later
-   it's public, and every b3r Mix finds it as an update.
+- **Three mixes.** Every app and mic has its own volume for you, your stream and your
+  friends. Play music for yourself only, or let your friends hear it too.
+- **Replays with every sound once.** NVIDIA and other recorders get your voice on a cable
+  of its own, so nothing echoes and nothing is in there twice.
+- **Any mic or voice changer**, with a second one as a backup that is one click or one
+  hotkey away.
+- **A better voice.** Noise removal, a gate, an equalizer and a compressor. The music can
+  step back while you talk.
+- **A test button.** It records five seconds of what others get, and plays them to you.
+- **A guide for your apps.** It shows what to choose in Discord, OBS, Roblox, TeamSpeak and
+  others, and tells you when one of them uses the wrong mic.
+- **Presets and hotkeys** that also work while you're in a game.
 
-Two [secrets](../../settings/secrets/actions) are needed for that:
+## Install
 
-| Secret | What it is |
-|---|---|
-| `SIGNING_KEY` | The key that signs every version. `app/update.pub` is its public half |
-| `RELEASES_TOKEN` | A [GitHub token](https://github.com/settings/personal-access-tokens) that may change the contents of `b3r-mix-releases`, and nothing else |
+1. You need [Steam](https://store.steampowered.com/about/), opened at least once. It brings
+   the audio driver that the cables of b3r Mix run on.
+2. [Download b3r Mix](https://github.com/b3r-rbx/b3r-mix/releases/latest/download/b3r-mix-setup.exe)
+   and open the file. Windows may say that it protected your PC, because it doesn't know the
+   publisher. Press **More info** and then **Run anyway**. If it's Smart App Control that
+   blocks it, b3r Mix can't run on that PC yet, because it has no paid certificate.
+3. b3r Mix opens and sets everything up with you, in five short steps.
 
-**Keep a copy of the signing key in a safe place outside GitHub.** Whoever has it can make
-updates that every b3r Mix installs. If it's lost, the ones that people already have can never
-get an update again, because they only take what this key signed.
+Your games, your music and your browser keep playing straight to your headphones, without
+any delay. When you close b3r Mix, every app gets its own volume back.
 
-## How it works
+## Updates
 
-| Folder | What it holds |
-|---|---|
-| `crates/engine` | The audio, in Rust. Talks to Windows through WASAPI and mixes every 2.5 ms |
-| `app` | The Windows app around it, made with Tauri: settings, hotkeys, warnings, updates and the window |
-| `ui` | The screens, in plain HTML, CSS and JavaScript |
-| `release` | The public page, what's new, and what publishes a version |
-| `tests` | Clicks through the screens, and a test of the finished app with real sound |
-| `tools` | Signs a version, and lists the licences of its parts |
+b3r Mix looks here for a new version when it starts and every 6 hours. It never installs one
+without asking. Every version is signed, and b3r Mix refuses files that aren't from b3r.
 
-**Your headphones.** Apps play straight to them, without any delay. b3r Mix only sets how loud
-Windows plays each one there, and puts the volumes back when it closes.
+## Your data
 
-**The cables.** They carry the other mixes to OBS, Discord and the like. They are extra copies
-of the "Steam Streaming Microphone" driver under b3r Mix's name. Windows only loads drivers
-that are signed by Microsoft, and that one is. It's used from where Steam put it and isn't part
-of b3r Mix. It also adds a silent device for Steam itself, which b3r Mix takes away again unless
-Steam was already using it. Uninstalling b3r Mix takes its cables away.
+b3r Mix sends nothing about you or your sound anywhere. The only thing it does on the
+internet is to look here for a new version.
 
-**Replays.** NVIDIA records everything you hear plus one mic. The cable "b3r Mix Replay" has
-your voice the way friends hear it, and never another sound. So nothing is in a replay twice.
+## Something isn't right?
 
-**Updates.** b3r Mix looks for `latest.json` in the newest public release. It installs a new
-version only if the signature fits to the key that it was built with, and to the version that
-it says it is.
+In b3r Mix, open **Settings** and press **Save a problem report**. Then
+[ask here](https://github.com/b3r-rbx/b3r-mix/issues/new) and add the report. It has no sound
+in it, but it does list your sound devices and the apps you chose. Everyone can read what you
+write here, so have a look at the report first.
 
-The settings are in `%APPDATA%\com.b3r.mix\settings.json`.
+To remove b3r Mix, uninstall it in the Windows settings under **Apps**. That takes its cables
+away too.
 
-## Build it on your own PC
+## Open source
 
-Install [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and the Visual Studio Build
-Tools with "Desktop development with C++". Then:
+You can see all of the code here, and [how it works and how to build it](CONTRIBUTING.md).
+It's under the [GNU GPL 3.0](LICENSE): you may use, change and share it, and whoever shares a
+changed version has to publish its code too.
 
-```
-npm install
-npm run dev             # try it
-npm run build           # make the installer
-cargo test --workspace
-npm run test:ui
-npm run test:release
-```
+## Good to know
 
-After changing what `Cargo.toml` asks for, `node tools/licences.mjs` lists the licences again.
-`cargo run --example probe -p b3rmix-engine -- list` shows the sound devices, and `probe` can
-also play and measure test tones.
-
-## Thanks
-
-Noise removal by [nnnoiseless](https://github.com/jneem/nnnoiseless), based on RNNoise. The font
-is [IBM Plex](https://github.com/IBM/plex), under the SIL Open Font License. `app/licences.txt`
-lists everything else.
+b3r Mix comes as it is, without any warranty. It isn't connected to Valve, Discord, Roblox,
+NVIDIA, OBS, Voicemod or TeamSpeak. Its cables run on the audio driver that Steam brings, and
+[Steam's terms](https://store.steampowered.com/agreement) only allow personal, non-commercial
+use. The licences of the parts it's made with are in b3r Mix, at the bottom of the settings.

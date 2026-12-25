@@ -42,11 +42,20 @@ test('only the right key and the right installer make a release', () => {
   assert.throws(() => sign({ secret: '' }), /SIGNING_KEY/);
 });
 
+const read = (file) => readFileSync(join(repository, file), 'utf8');
+
 test('the news are about this version', () => {
-  const read = (file) => readFileSync(join(repository, file), 'utf8');
   const [, version] = /^version = "(.+)"$/m.exec(read('Cargo.toml'));
   const [title, empty, first] = read('release/news.md').split(/\r?\n/);
   assert.equal(title, `# ${version}`);
   assert.equal(empty, '');
   assert.ok(first);
+});
+
+test('the page leads to the newest version', () => {
+  const [, home] = /^repository = "(.+)"$/m.exec(read('Cargo.toml'));
+  const links = read('README.md').match(/https:[^)\s]+b3r-mix-setup\.exe/g);
+  assert.deepEqual([...new Set(links)], [`${home}/releases/latest/download/b3r-mix-setup.exe`]);
+  // This is where b3r Mix sends people who need help.
+  assert.match(read('README.md'), /^## Something isn't right\?\r?$/m);
 });

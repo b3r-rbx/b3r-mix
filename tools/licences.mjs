@@ -53,5 +53,7 @@ add(readFileSync('ui/fonts/LICENSE.txt', 'utf8').replace(/\r/g, '').trim(), 'The
 
 const line = '='.repeat(80);
 const all = [...users].sort(([, a], [, b]) => (a[0].toLowerCase() < b[0].toLowerCase() ? -1 : 1)).map(([text, names]) => `${names.sort().join('\n')}\n\n${text}\n`);
-writeFileSync('app/licences.txt', ['b3r Mix is made with the work of many others. Thank you!\n\nThese are the parts it uses, each with its licence. Their source code is at the\naddresses below.\n', ...all].join(`\n${line}\n\n`));
+const { license, repository } = packages.get(root);
+const own = `b3r Mix, ${license}, ${repository}\n\nCopyright (c) 2026 b3r\n\n${readFileSync('LICENSE', 'utf8').replace(/\r/g, '').trimEnd()}\n`;
+writeFileSync('app/licences.txt', ['b3r Mix is made with the work of many others. Thank you!\n\nFirst comes its own licence, and then the parts it uses, each with its licence. Their\nsource code is at the addresses below.\n', own, ...all].join(`\n${line}\n\n`));
 console.log(`${parts.length} parts, ${users.size} different texts`);

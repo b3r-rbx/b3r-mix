@@ -1,8 +1,8 @@
 //! Finds newer versions of b3r Mix and installs them.
 //!
-//! Finished versions are in a public place on GitHub, which needs no account. Each one is
-//! signed together with its version, and b3r Mix only ever starts what has the right
-//! signature. So nobody else can put something there, or an old version with a new number.
+//! Finished versions are on the public page of b3r Mix on GitHub, which needs no account.
+//! Each one is signed together with its version, and b3r Mix only ever starts what has the
+//! right signature. So nobody else can put something there, or an old version with a new number.
 
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
@@ -14,9 +14,9 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
-const PLACE: &str = "https://github.com/b3r-rbx/b3r-mix-releases/releases";
+const PLACE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
 /// The part of the page around it that says how to get help.
-pub const HELP: &str = "https://github.com/b3r-rbx/b3r-mix-releases#something-isnt-right";
+pub const HELP: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "#something-isnt-right");
 /// What it's called there. That stays the same, so that a link can go to the newest one.
 const INSTALLER: &str = "b3r-mix-setup.exe";
 /// The other half signs new versions. Only the maker of b3r Mix has it.
@@ -42,7 +42,7 @@ pub enum News {
     },
 }
 
-/// What the newest version is, as the public place says it.
+/// What the newest version is, as the public page says it.
 #[derive(Clone, Deserialize)]
 struct Latest {
     version: String,
@@ -244,7 +244,7 @@ mod tests {
         assert!(PublicKey::decode(KEY).is_ok());
     }
 
-    /// Answers like the public place does.
+    /// Answers like the public page does.
     fn pretend_github(version: &str, content: &'static [u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/releases", listener.local_addr().unwrap());
