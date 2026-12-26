@@ -20,7 +20,8 @@ stop() {
   stop "Nobody else could download it, because this repository is private. Make it public first, at the bottom of https://github.com/$GITHUB_REPOSITORY/settings"
 ! gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || stop "Version $version is out already."
 
-tail -n +3 "$here/news.md" |
+# The versions before it are further down.
+awk 'NR > 2 { if (/^# /) exit; print }' "$here/news.md" |
   gh release create "v$version" "$files/b3r-mix-setup.exe" "$files/latest.json" \
     --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "b3r Mix $version" --notes-file -
 

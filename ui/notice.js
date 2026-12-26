@@ -4,6 +4,7 @@ import { $, WARNING, icon, redrawIcon, setText } from './dom.js';
 import { addCables, adding, problem as cableProblem, trouble } from './cables.js';
 import { echoText, fixDefault, fixProblem, stopEcho, turnMicDown } from './fixes.js';
 import { clear, quoted } from './known.js';
+import { showNews } from './news.js';
 import { FRIENDS, OUTPUTS, act, go, onChange, redraw, screen, view } from './state.js';
 import { openSetup } from './setup.js';
 import { short, updateNow } from './updates.js';
@@ -78,9 +79,11 @@ onChange(() => {
   setText($('notice-fix'), button);
   setText($('notice-ignore'), wait);
   $('notice-fix').disabled = adding;
+  $('notice-more').hidden = notice.kind !== 'update';
   redrawIcon(picture, notice.kind === 'update' ? NEWS : WARNING);
 });
 $('notice-fix').addEventListener('click', () => NOTICES[notice.kind](notice).fix());
+$('notice-more').addEventListener('click', showNews);
 $('notice-ignore').addEventListener('click', () => {
   if (notice.key) return act({ type: 'ignoreWarning', key: notice.key });
   later = true;

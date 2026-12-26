@@ -17,6 +17,8 @@ use ureq::Agent;
 const PLACE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
 /// The part of the page around it that says how to get help.
 pub const HELP: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "#something-isnt-right");
+/// Where it says what the newest version changes.
+pub const NEWEST: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 /// What it's called there. That stays the same, so that a link can go to the newest one.
 const INSTALLER: &str = "b3r-mix-setup.exe";
 /// The other half signs new versions. Only the maker of b3r Mix has it.

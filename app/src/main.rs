@@ -198,6 +198,18 @@ fn update_now(app: AppHandle, updater: State<Updater>) -> Result<(), String> {
     Ok(())
 }
 
+/// What this version and the ones before it changed.
+#[tauri::command]
+fn news() -> &'static str {
+    include_str!("../../release/news.md")
+}
+
+/// Opens the page of the newest version in the browser.
+#[tauri::command]
+fn show_release() {
+    open_outside(update::NEWEST.as_ref());
+}
+
 /// Puts the report on the desktop, and returns what it's called there.
 #[tauri::command(async)]
 fn save_report(app: AppHandle, shared: State<Shared>) -> Result<&'static str, String> {
@@ -357,6 +369,8 @@ fn main() {
             stop_trial,
             look_for_update,
             update_now,
+            news,
+            show_release,
             save_report
         ])
         .setup(|app| {

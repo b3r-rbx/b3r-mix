@@ -44,6 +44,7 @@ onChange(() => {
   }[state]);
   setText($('update-problem'), problem);
   $('update-now').hidden = state !== 'ready';
+  setText($('whats-new'), state === 'ready' ? `What’s new in ${short(newer)}` : 'What’s new');
   setText($('look-now'), busy && state !== 'ready' ? 'Looking' : 'Look now');
   $('update-now').disabled = $('look-now').disabled = busy;
 });

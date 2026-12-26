@@ -387,6 +387,17 @@ button[aria-expanded=true] { background: var(--open) !important; }
 .trial.playing .meter > i { background: var(--green); }
 #again { align-self: flex-start; }
 
+/* What's new */
+.news { width: min(580px, calc(100% - 48px)); max-height: calc(100% - 48px); padding: 22px 24px 24px; border: 0; border-radius: 10px; background: var(--card); color: inherit; box-shadow: 0 12px 40px rgb(0 0 0 / .55); }
+.news[open] { display: flex; flex-direction: column; gap: 14px; }
+.news::backdrop { background: rgb(0 0 0 / .6); }
+#news-text { min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; color: var(--soft); }
+#news-text :is(h3, strong) { color: var(--text); font-weight: 600; }
+#news-text h3 { font-size: 15px; }
+#news-text * + h3 { margin-top: 12px; }
+#news-text ul { margin: 0; padding-left: 18px; }
+#news-text li + li { margin-top: 6px; }
+
 @media (max-width: 1100px) {
   .chain { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -64,7 +64,8 @@ also play and measure test tones.
 
 Only b3r can do this.
 
-1. Raise the version in `Cargo.toml`, and write what's new in `release/news.md`.
+1. Raise the version in `Cargo.toml`, and write what's new at the top of `release/news.md`. It's
+   for the people who use b3r Mix, who see it on the page of the version and after the update.
 2. Push to `main`. GitHub then builds the installer, runs all tests and signs it. Until here
    nobody gets it as an update.
 3. When [Build](https://github.com/b3r-rbx/b3r-mix/actions/workflows/build.yml) has a green

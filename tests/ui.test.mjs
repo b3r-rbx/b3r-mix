@@ -865,6 +865,47 @@ test('updates wait until you say so', async () => {
   await text('Version 1.0.1 is ready.').waitFor();
 });
 
+test('an update tells what is new, once', async () => {
+  const updated = (fake) => {
+    fake.updated = true;
+    fake.view.version = '1.10.0';
+    fake.news = '# 1.10.0\n\nBetter sound.\n\n- **Loud:** It’s louder.\n- Less noise\n\n# 1.9.0\r\n\r\n- Older news\r\n\r\n# 1.0.3\n\nThe first one.\n';
+  };
+  assert.equal(await page.locator('#news').isVisible(), false);
+  await open(updated);
+  const shown = page.locator('#news');
+  await shown.waitFor();
+  // Whoever skipped a version sees both.
+  assert.deepEqual(await names('#news h3'), ['Version 1.10', 'Version 1.9']);
+  assert.deepEqual(await names('#news li'), ['Loud: It’s louder.', 'Less noise', 'Older news']);
+  assert.deepEqual(await names('#news strong'), ['Loud:']);
+  await button('Got it').click();
+  await shown.waitFor({ state: 'hidden' });
+  await page.reload();
+  await head('Mic').waitFor();
+  assert.equal(await shown.isVisible(), false);
+
+  await tab('Settings');
+  await button('What’s new').click();
+  assert.deepEqual(await names('#news h3'), ['Version 1.10', 'Version 1.9', 'Version 1.0.3']);
+  await page.keyboard.press('Escape');
+  await shown.waitFor({ state: 'hidden' });
+
+  // The next one isn't here yet, but its page is.
+  await change((fake) => { fake.view.update = { state: 'ready', version: '1.11.0' }; });
+  await button('What’s new in 1.11').click();
+  await tab('Mixer');
+  await button('What’s new').click();
+  assert.equal((await called('show_release')).length, 2);
+});
+
+test('the first start has no news', async () => {
+  await open((fake) => { fake.updated = true; fake.settings.ready = false; });
+  await text('What will you use b3r Mix for?').waitFor();
+  assert.equal(await page.locator('#news').isVisible(), false);
+  assert.equal(await page.evaluate(() => localStorage.getItem('news')), '1.0.0');
+});
+
 test('a problem report can be saved', async () => {
   await tab('Settings');
   await page.evaluate(() => { window.fake.refuse = 'There is no room on your desktop.'; });

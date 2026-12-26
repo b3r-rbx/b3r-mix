@@ -640,6 +640,10 @@ test('looks for updates, and saves a report', async () => {
   await tab('Settings');
   // What GitHub says depends on whether there was a release already.
   await page.locator('#update-text').getByText(/newest version|is ready|can’t be found right now/).waitFor({ timeout: 60_000 });
+  await button('What’s new').click();
+  await page.locator('#news h3').first().waitFor();
+  await shoot('live-news');
+  await button('Got it').click();
   await button('Save a problem report').click();
   await text('Saved on your desktop as “b3r Mix report.txt”.').waitFor();
   await shoot('live-settings');

@@ -33,6 +33,7 @@
   <div class="notice" id="notice" role="status" hidden>
     <span id="notice-text"></span>
     <button id="notice-fix"></button>
+    <button class="quiet" id="notice-more">What’s new</button>
     <button class="quiet" id="notice-ignore"></button>
   </div>
   <div class="notice" id="removed" role="status" hidden>
@@ -129,7 +130,7 @@
         <h2>Updates</h2>
         <div><p class="strong" id="update-text" role="status"></p><p class="note">b3r Mix looks for new versions when it starts and every 6 hours. It never installs one without asking.</p></div>
         <p class="problem" id="update-problem" role="alert"></p>
-        <div class="buttons"><button class="main" id="update-now">Update now</button><button id="look-now"></button></div>
+        <div class="buttons"><button class="main" id="update-now">Update now</button><button id="look-now"></button><button id="whats-new"></button></div>
       </section>
       <section class="card column">
         <h2>Cables</h2>
@@ -172,6 +173,12 @@
   <div class="segments small" id="compare-with" role="group" aria-label="What you hear"></div>
   <div class="buttons"><button class="main" id="mic-down">Turn my mic down</button><button class="main" id="again"></button><button id="undo-voice">Undo</button></div>
 </section>
+
+<dialog class="news" id="news" aria-labelledby="news-title">
+  <h2 id="news-title">What’s new in b3r Mix</h2>
+  <div id="news-text"></div>
+  <div class="buttons"><button class="main" id="close-news">Got it</button></div>
+</dialog>
 
 </body>
 </html>

@@ -48,6 +48,9 @@
     /** Statuses that differ from what the chosen devices suggest, such as `input3`. */
     status: {},
     removed: null,
+    /** Whether this is the first start after an update. */
+    updated: false,
+    news: '# 1.0.0\n\nIt’s here.\n',
     view: {
       version: '1.0.0', loops: [false, false, false, false], takenHotkeys: [], micLost: false, hasSpareMic: true, micLevel: 80, realMic: 'Microphone (USB mic)', update: { state: 'newest' },
       devices: {
@@ -207,12 +210,15 @@
     try_out: () => { fake.levels.trial = { state: 'recording', done: 0, effects: null }; },
     stop_trial: () => { fake.levels.trial = null; },
     look_for_update: () => { fake.view.update = { state: 'ready', version: '1.0.1' }; return snapshot(); },
+    news: () => fake.news,
+    show_release: () => null,
     update_now: () => { if (fake.refuse) throw fake.refuse; },
     save_report: () => { if (fake.refuse) throw fake.refuse; return 'b3r Mix report.txt'; },
   };
 
   window.fake = fake;
   window.fakeSetup?.(fake);
+  if (!fake.updated) localStorage.setItem('news', fake.view.version);
   window.__TAURI__ = {
     core: {
       invoke: async (name, args) => {
