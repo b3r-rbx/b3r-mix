@@ -1,5 +1,6 @@
 //! The running mixer together with its settings.
 
+use crate::tray::Shown;
 use crate::update::{self, News};
 use crate::{problems, store};
 use b3rmix_engine::cables::{find, Cable, Cables};
@@ -9,9 +10,10 @@ use b3rmix_engine::engine::{
 };
 use b3rmix_engine::guide::{best_default, Guide, Seen, Warning};
 use b3rmix_engine::model::{
-    Action, Channel, DeviceRef, Hotkey, Job, MicSource, OutputSlot, Settings, OUTPUTS,
+    Action, Channel, Corner, DeviceRef, Hotkey, Job, MicSource, OutputSlot, Settings, MIC, OUTPUTS,
 };
 use b3rmix_engine::setup;
+use b3rmix_engine::sign::{Face, Watcher};
 use b3rmix_engine::trial::Subject;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -56,6 +58,8 @@ struct Now {
     /// How loud the real mic is in Windows, from 0 to 100, and what it's called.
     mic_level: Option<u8>,
     real_mic: Option<String>,
+    /// Whether the person switched b3r Mix off in the list of what Windows starts.
+    start_blocked: bool,
 }
 
 /// The most important thing that's wrong in another app or in Windows.
@@ -79,6 +83,7 @@ pub struct Mix {
     seen: Seen,
     cables: Option<Cables>,
     mic_level: Option<u8>,
+    start_blocked: bool,
     news: News,
     /// What the window knows by now.
     shown: Option<Now>,
@@ -107,6 +112,7 @@ impl Mix {
             seen: Seen::default(),
             cables: None,
             mic_level: None,
+            start_blocked: false,
             news: News::default(),
             shown: None,
             views: 0,
@@ -147,6 +153,26 @@ impl Mix {
             Job::Mic => Action::UseMic { mic: self.other_mic() },
         };
         self.apply(action);
+        if job == (Job::Mute { channel: MIC }) && self.settings.sign.sound {
+            if let Some(engine) = &self.engine {
+                engine.chime(!self.settings.muted.contains(&MIC));
+            }
+        }
+    }
+
+    /// The sign that belongs on the screen now, and where.
+    pub fn sign(&self, watcher: &mut Watcher) -> Option<(Face, Corner)> {
+        let open = self.engine.as_ref().is_none_or(Engine::is_open);
+        let face = watcher.look(&self.settings, open, Instant::now())?;
+        Some((face, self.settings.sign.corner))
+    }
+
+    pub fn for_tray(&self) -> Shown {
+        let newer = match &self.news {
+            News::Ready { version } => Some(version.clone()),
+            _ => None,
+        };
+        Shown { muted: self.settings.muted.contains(&MIC), newer }
     }
 
     /// The shortcuts that have something to do.
@@ -230,6 +256,10 @@ impl Mix {
         self.mic_level = level;
     }
 
+    pub fn set_start_blocked(&mut self, blocked: bool) {
+        self.start_blocked = blocked;
+    }
+
     pub fn forget_cracks(&self) {
         if let Some(engine) = &self.engine {
             engine.forget_cracks();
@@ -258,6 +288,7 @@ impl Mix {
             update: self.news.clone(),
             mic_level: self.mic_level,
             real_mic: self.real_mic().map(|mic| mic.name),
+            start_blocked: self.start_blocked,
         }
     }
 

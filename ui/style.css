@@ -296,8 +296,11 @@ button[aria-expanded=true] { background: var(--open) !important; }
 .cards .column h2 { margin-bottom: 0; }
 .cards .column > button { align-self: flex-start; }
 .rows > * { width: 100%; border-top: 1px solid var(--key); }
-#uses .toggle { gap: 16px; padding: 12px 0; border-radius: 0; }
-.card:has(> #uses) { padding-bottom: 8px; }
+:is(#uses, .switches) .toggle { gap: 16px; padding: 12px 0; border-radius: 0; }
+.card:has(> :is(#uses, .switches)) { padding-bottom: 8px; }
+.corner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 0 0 12px; }
+.rows > .corner { border-top: 0; }
+.corner[hidden] { display: none; }
 .hotkey { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 4px; padding: 10px 0; }
 .hotkey .names { flex: 1 1 150px; }
 .warn { color: var(--yellow); }
@@ -378,6 +381,12 @@ button[aria-expanded=true] { background: var(--open) !important; }
 #next { min-width: 132px; padding: 0 24px; font-weight: 600; }
 #next-note { color: var(--yellow); }
 
+/* Questions and news on top of everything */
+dialog { width: min(420px, calc(100% - 48px)); max-height: calc(100% - 48px); padding: 22px 24px 24px; border: 0; border-radius: 10px; background: var(--card); color: inherit; box-shadow: 0 12px 40px rgb(0 0 0 / .55); }
+dialog[open] { display: flex; flex-direction: column; gap: 14px; }
+dialog::backdrop { background: rgb(0 0 0 / .6); }
+#closing .toggle { width: 100%; }
+
 /* The sound test */
 .trial { position: fixed; z-index: 3; right: 24px; bottom: 24px; width: min(300px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 18px; border-radius: 10px; background: var(--key); box-shadow: 0 12px 40px rgb(0 0 0 / .55); }
 .trial .square { width: 32px; min-height: 32px; color: inherit; }
@@ -388,9 +397,7 @@ button[aria-expanded=true] { background: var(--open) !important; }
 #again { align-self: flex-start; }
 
 /* What's new */
-.news { width: min(580px, calc(100% - 48px)); max-height: calc(100% - 48px); padding: 22px 24px 24px; border: 0; border-radius: 10px; background: var(--card); color: inherit; box-shadow: 0 12px 40px rgb(0 0 0 / .55); }
-.news[open] { display: flex; flex-direction: column; gap: 14px; }
-.news::backdrop { background: rgb(0 0 0 / .6); }
+#news { width: min(580px, calc(100% - 48px)); }
 #news-text { min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; color: var(--soft); }
 #news-text :is(h3, strong) { color: var(--text); font-weight: 600; }
 #news-text h3 { font-size: 15px; }

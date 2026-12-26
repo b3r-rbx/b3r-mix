@@ -4,7 +4,11 @@
 mod hotkeys;
 mod mix;
 mod problems;
+mod quit;
+mod sign;
+mod startup;
 mod store;
+mod tray;
 mod update;
 
 use b3rmix_engine::cables::{self, Cable, CableError};
@@ -12,12 +16,14 @@ use b3rmix_engine::engine::{self, mic_level, put_volumes_back, running_copies, t
 use b3rmix_engine::guide::Seen;
 use b3rmix_engine::model::{Action, OutputSlot};
 use mix::{Mix, View};
+use serde::Deserialize;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder, Window, WindowEvent};
 use update::{News, Updater};
 
 /// How often to look for unplugged devices and save changes.
@@ -51,6 +57,7 @@ impl Shared {
         let cables = unsure.then(cables::look);
         self.lock().see(seen, cables);
         self.look_at_mic();
+        self.lock().set_start_blocked(startup::is_blocked());
         Ok(())
     }
 
@@ -70,11 +77,22 @@ fn load(shared: State<Shared>) -> View {
 fn act(app: AppHandle, shared: State<Shared>, action: Action) -> View {
     // The shortcuts were let go while the person pressed new ones.
     let was_paused = matches!(action, Action::SetHotkey { .. });
+    let started = shared.lock().settings().background.start;
     shared.lock().apply(action);
+    let start = shared.lock().settings().background.start;
+    if start != started {
+        start_with_windows(start);
+    }
     if was_paused || shared.lock().hotkeys_changed() {
         hotkeys::register(&app);
     }
     shared.lock().view()
+}
+
+fn start_with_windows(on: bool) {
+    if let Err(e) = startup::set(on) {
+        problems::note(format!("Windows didn't change whether it starts b3r Mix: {e}"));
+    }
 }
 
 /// Lets go of the shortcuts while the person presses new ones.
@@ -190,6 +208,31 @@ fn look_for_update(shared: State<Shared>, updater: State<Updater>) -> View {
     mix.view()
 }
 
+/// What the person answered when b3r Mix asked about going on without its window.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Answer {
+    /// Closes only the window.
+    Stay,
+    Quit,
+    /// Closes nothing.
+    Cancel,
+}
+
+#[tauri::command]
+fn answer_closing(app: AppHandle, answer: Answer) {
+    ASKED.store(false, Ordering::Relaxed);
+    match answer {
+        Answer::Stay => {
+            if let Some(window) = app.get_webview_window(WINDOW) {
+                let _ = window.destroy();
+            }
+        }
+        Answer::Quit => app.exit(0),
+        Answer::Cancel => {}
+    }
+}
+
 /// Closes b3r Mix, and the installer opens the new version.
 #[tauri::command(async)]
 fn update_now(app: AppHandle, updater: State<Updater>) -> Result<(), String> {
@@ -269,6 +312,52 @@ fn keep_looking_for_updates(app: AppHandle) {
     }
 }
 
+const WINDOW: &str = "main";
+/// Whether the window asks right now if b3r Mix should go on without it.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Opens the window, or brings it to the front. While it's closed it doesn't exist, so that
+/// b3r Mix takes up little memory.
+pub fn open_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+    let app = app.clone();
+    // Windows gets stuck if the thread that handles its messages waits for a new window.
+    std::thread::spawn(move || {
+        if let Err(e) = make_window(&app) {
+            // Two clicks in a row ask for it twice.
+            if app.get_webview_window(WINDOW).is_none() {
+                problems::note(format!("the window doesn't open: {e}"));
+            }
+        }
+    });
+}
+
+fn make_window(app: &AppHandle) -> tauri::Result<()> {
+    ASKED.store(false, Ordering::Relaxed);
+    let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
+    window.set_focus()
+}
+
+/// Asks the first time that somebody closes the window, because then others stop hearing
+/// them, or b3r Mix goes on where they can't see it.
+fn before_closing(window: &Window, event: &WindowEvent) {
+    let WindowEvent::CloseRequested { api, .. } = event else { return };
+    let undecided = {
+        let shared = window.state::<Shared>();
+        let mix = shared.lock();
+        mix.settings().ready && mix.settings().background.stay.is_none()
+    };
+    // Without an answer, the second time closes it.
+    if undecided && !ASKED.swap(true, Ordering::Relaxed) {
+        api.prevent_close();
+        let _ = window.emit("closing", ());
+    }
+}
+
 /// Sends the current state to the window after a change it didn't make itself.
 pub fn show(app: &AppHandle) {
     let view = app.state::<Shared>().lock().view();
@@ -280,7 +369,7 @@ fn watch(app: AppHandle) {
     loop {
         std::thread::sleep(CHECK);
         let shared = app.state::<Shared>();
-        let hidden = app.get_webview_window("main").is_none_or(|w| w.is_minimized().unwrap_or(false));
+        let hidden = app.get_webview_window(WINDOW).is_none_or(|w| w.is_minimized().unwrap_or(false));
         if !hidden && looked.is_none_or(|at| at.elapsed() > LOOK) {
             looked = Some(Instant::now());
             let _ = shared.look();
@@ -289,6 +378,7 @@ fn watch(app: AppHandle) {
         if changed {
             show(&app);
         }
+        tray::show(&app);
     }
 }
 
@@ -310,7 +400,7 @@ fn job(name: &str, others: &[String]) -> Option<i32> {
         }
         REMOVE_CABLES => Some(code(cables::remove())),
         PUT_VOLUMES_BACK => {
-            close_window();
+            close_the_other();
             if let Some(folder) = std::env::var_os("APPDATA") {
                 put_volumes_back(Path::new(&folder).join(IDENTIFIER).join(VOLUMES));
             }
@@ -325,11 +415,13 @@ fn job(name: &str, others: &[String]) -> Option<i32> {
 }
 
 /// Closes b3r Mix if it's open, in the way that lets it tidy up.
-fn close_window() {
-    let mut kill = Command::new("taskkill");
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut kill, 0x0800_0000); // no console window
-    let _ = kill.args(["/IM", "b3r-mix.exe"]).status();
+fn close_the_other() {
+    if !quit::ask() {
+        let mut kill = Command::new("taskkill");
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut kill, 0x0800_0000); // no console window
+        let _ = kill.args(["/IM", "b3r-mix.exe"]).status();
+    }
     let start = Instant::now();
     while running_copies() > 1 && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(100));
@@ -341,12 +433,13 @@ fn main() {
     if let Some(code) = arguments.split_first().and_then(|(name, others)| job(name, others)) {
         std::process::exit(code);
     }
+    let in_background = |arguments: &[String]| arguments.iter().any(|a| a == startup::IN_BACKGROUND);
+    let hidden = in_background(&arguments);
     tauri::Builder::default()
         // Two copies would play everything twice, so a second one shows the first.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+        .plugin(tauri_plugin_single_instance::init(move |app, arguments, _| {
+            if !in_background(&arguments) {
+                open_window(app);
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -367,19 +460,34 @@ fn main() {
             try_out,
             play_plain,
             stop_trial,
+            answer_closing,
             look_for_update,
             update_now,
             news,
             show_release,
             save_report
         ])
-        .setup(|app| {
+        .on_window_event(before_closing)
+        .setup(move |app| {
             let folder = app.path().app_config_dir()?;
             problems::keep_in(folder.join(PROBLEMS));
             update::forget_old_key();
             app.manage(Shared(Mutex::new(Mix::start(folder.join("settings.json"), folder.join(VOLUMES)))));
             app.manage(Updater::new(app.path().app_local_data_dir()?.join("updates")));
             hotkeys::register(app.handle());
+            tray::add(app.handle())?;
+            sign::start(app.handle().clone());
+            let handle = app.handle().clone();
+            quit::when_asked(move || handle.exit(0));
+
+            let settings = app.state::<Shared>().lock().settings().clone();
+            if settings.background.start {
+                // It can be in another folder by now.
+                start_with_windows(true);
+            }
+            if !hidden || !settings.ready {
+                make_window(app.handle())?;
+            }
             for job in [watch, keep_looking_for_updates] {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || job(handle));
@@ -388,9 +496,14 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("b3r Mix can start")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                app.state::<Shared>().lock().finish();
+        .run(|app, event| match event {
+            // There is no code when it's only because the last window closed.
+            RunEvent::ExitRequested { code: None, api, .. } => {
+                if app.state::<Shared>().lock().settings().background.stay == Some(true) {
+                    api.prevent_exit();
+                }
             }
+            RunEvent::Exit => app.state::<Shared>().lock().finish(),
+            _ => {}
         });
 }

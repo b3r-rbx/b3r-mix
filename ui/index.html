@@ -124,8 +124,15 @@
         </div>
         <p class="note">Click a shortcut, then press the new keys. They also work while you’re in a game.</p>
       </section>
+      <section class="card">
+        <h2>Mute sign</h2>
+        <div class="rows switches" id="sign">
+          <div class="corner" id="corner"><span class="note">Where it is</span><div class="segments small" id="corners" role="group" aria-label="Where the sign is"></div></div>
+        </div>
+      </section>
     </div>
     <div class="cards">
+      <section class="card"><h2>In the background</h2><div class="rows switches" id="background"></div></section>
       <section class="card column">
         <h2>Updates</h2>
         <div><p class="strong" id="update-text" role="status"></p><p class="note">b3r Mix looks for new versions when it starts and every 6 hours. It never installs one without asking.</p></div>
@@ -167,6 +174,13 @@
   </main>
 </div>
 
+<dialog id="closing" aria-labelledby="closing-title">
+  <h2 id="closing-title">Keep b3r Mix running?</h2>
+  <p>Others only hear you while it runs. You find it next to the clock, and can quit it there at any time.</p>
+  <div id="closing-start"></div>
+  <div class="buttons"><button class="main" id="keep-running" autofocus>Keep it running</button><button id="quit">Quit</button></div>
+</dialog>
+
 <section class="trial" id="trial" aria-label="Sound test" hidden>
   <div class="line"><h2 id="trial-title"></h2><button class="square" id="close-trial" aria-label="Close"></button></div>
   <p id="trial-text" role="status"></p>
@@ -174,7 +188,7 @@
   <div class="buttons"><button class="main" id="mic-down">Turn my mic down</button><button class="main" id="again"></button><button id="undo-voice">Undo</button></div>
 </section>
 
-<dialog class="news" id="news" aria-labelledby="news-title">
+<dialog id="news" aria-labelledby="news-title">
   <h2 id="news-title">What’s new in b3r Mix</h2>
   <div id="news-text"></div>
   <div class="buttons"><button class="main" id="close-news" autofocus>Got it</button></div>

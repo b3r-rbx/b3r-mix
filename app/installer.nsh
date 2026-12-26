@@ -23,9 +23,16 @@ Var UpdatesByHand
 
 !macro NSIS_HOOK_PREINSTALL
   ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    ; Closes b3r Mix like its X button does, so that all apps get their own volume back.
-    nsExec::Exec 'taskkill /IM ${MAINBINARYNAME}.exe'
-    Pop $0
+    ; Asks b3r Mix to quit, so that all apps get their own volume back. Since version 1.2 it
+    ; waits for this event, because closing its window isn't enough. 2 is the right to set it.
+    System::Call 'kernel32::OpenEventW(i 2, i 0, w "Local\b3r-mix-quit") p .r0'
+    ${If} $0 <> 0
+      System::Call 'kernel32::SetEvent(p r0)'
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${Else}
+      nsExec::Exec 'taskkill /IM ${MAINBINARYNAME}.exe'
+      Pop $0
+    ${EndIf}
     ; A program can't be written to while it still runs.
     ${For} $1 1 50
       ClearErrors
@@ -56,6 +63,8 @@ Var UpdatesByHand
   ${If} $UpdateMode <> 1
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --put-volumes-back'
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --forget-key'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "b3r Mix"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "b3r Mix"
     StrCpy $1 ""
     EnumRegKey $0 HKLM "SYSTEM\CurrentControlSet\Enum\ROOT\B3RMIXSTREAM" 0
     StrCpy $1 "$1$0"

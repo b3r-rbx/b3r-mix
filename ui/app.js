@@ -1,5 +1,6 @@
 // Starts everything, and holds what is around the screens.
 
+import './background.js';
 import { $, el, icon, set, setText } from './dom.js';
 import './guide.js';
 import { ICONS } from './known.js';

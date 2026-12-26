@@ -1,3 +1,13 @@
+# 1.2.0
+
+b3r Mix stays out of your way, and you always know whether others hear you. You can change or turn off all of it in the settings.
+
+- **Runs without its window:** Close the window, and others keep hearing you. You find b3r Mix next to the clock. It asks you the first time.
+- **Starts with Windows:** Only if you want that, and without its window.
+- **Mute sign:** A small sign on top of your game while your mic is muted. With push to talk, it shows when others hear you.
+- **Mute sound:** A short sound when you mute your mic or open it with the hotkey. Only you hear it.
+- **Icon next to the clock:** It has a red dot while you’re muted, and can mute you too.
+
 # 1.1.1
 
 b3r Mix now tells you what’s new after an update, and lets you read it before you install one.

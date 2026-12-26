@@ -6,6 +6,7 @@
 //! noticing.
 
 use crate::backend::{self, Run};
+use crate::dsp::chime::chime;
 use crate::dsp::cracks::{Cracks, Health};
 use crate::keys;
 use crate::listeners::{self, Statuses};
@@ -325,6 +326,17 @@ impl Engine {
             open: s.open.load(Ordering::Relaxed),
             trial: self.trial.as_ref().map(Trial::report),
         }
+    }
+
+    /// Whether the key for push to talk or push to mute lets others hear the mic now.
+    pub fn is_open(&self) -> bool {
+        self.shared.open.load(Ordering::Relaxed)
+    }
+
+    /// Plays two short notes in the headphones, and nowhere else. They go up when others can
+    /// hear the mic from now on, and down when they can't.
+    pub fn chime(&self, up: bool) {
+        self.shared.playback.push(&chime(up));
     }
 
     /// Whether this mic is so loud that it cuts off a part of the voice.

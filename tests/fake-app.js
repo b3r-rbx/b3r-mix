@@ -28,6 +28,7 @@
     ],
     preset: 2, live: null, muted: [], duck: { on: true, to: 35, channels: [3] },
     hotkeys: [{ does: 'mute', channel: 0, keys: 'Ctrl+Alt+KeyV' }, { does: 'mute', channel: 2, keys: 'Ctrl+Alt+KeyD' }, { does: 'mic', keys: 'Ctrl+Alt+KeyB' }],
+    background: { stay: null, start: false }, sign: { on: true, corner: 'bottomRight', sound: true },
     outputs: [device('Headphones (USB headset)'), cable('b3r Mix Stream'), cable('b3r Mix Voice'), cable('b3r Mix Replay')],
     ignored: [],
   };
@@ -52,7 +53,7 @@
     updated: false,
     news: '# 1.0.0\n\nIt’s here.\n',
     view: {
-      version: '1.0.0', loops: [false, false, false, false], takenHotkeys: [], micLost: false, hasSpareMic: true, micLevel: 80, realMic: 'Microphone (USB mic)', update: { state: 'newest' },
+      version: '1.0.0', loops: [false, false, false, false], takenHotkeys: [], micLost: false, hasSpareMic: true, micLevel: 80, realMic: 'Microphone (USB mic)', startBlocked: false, update: { state: 'newest' },
       devices: {
         recording: [info(settings.mics.main, true), info(settings.mics.backup), info(device('Microphone (Voicemod Virtual Audio Device (WDM))')), ...settings.outputs.slice(1).map((d) => info(d))],
         playback: [info(settings.outputs[0], true), info(device('Speakers (Realtek Audio)')), ...settings.outputs.slice(1).map((d) => info(d))],
@@ -66,7 +67,8 @@
       },
     },
     /** Tells the window about a change, or what was true before. */
-    show(view = snapshot()) { listeners.forEach((f) => f({ payload: view })); },
+    show(view = snapshot()) { fake.tell('view', view); },
+    tell(event, payload = null) { listeners.filter(([name]) => name === event).forEach(([, f]) => f({ payload })); },
     snapshot: () => snapshot(),
   };
   let number = 0;
@@ -162,6 +164,8 @@
       else if (known) known.keys = keys;
       else settings.hotkeys.push({ ...job, keys });
     },
+    setBackground: ({ background }) => { settings.background = background; },
+    setSign: ({ sign }) => { settings.sign = sign; },
     ignoreWarning: ({ key }) => { settings.ignored.push(key); },
     finishSetup: () => { settings.ready = true; fake.removed = null; },
   };
@@ -209,6 +213,7 @@
     play_plain: () => null,
     try_out: () => { fake.levels.trial = { state: 'recording', done: 0, effects: null }; },
     stop_trial: () => { fake.levels.trial = null; },
+    answer_closing: () => null,
     look_for_update: () => { fake.view.update = { state: 'ready', version: '1.0.1' }; return snapshot(); },
     news: () => fake.news,
     show_release: () => null,
@@ -226,6 +231,6 @@
         return commands[name](args);
       },
     },
-    event: { listen: async (_, f) => { listeners.push(f); } },
+    event: { listen: async (event, f) => { listeners.push([event, f]); } },
   };
 })();

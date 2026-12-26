@@ -26,6 +26,9 @@ headphones, what your stream gets, and what your friends hear in voice chat.
 - **A guide for your apps.** It shows what to choose in Discord, OBS, Roblox, TeamSpeak and
   others, and tells you when one of them uses the wrong mic.
 - **Presets and hotkeys** that also work while you're in a game.
+- **A mute sign** on top of your game, so you always know whether others hear you.
+- **Out of the way.** It keeps running next to the clock when you close its window, and can
+  start with Windows.
 
 ## Install
 
@@ -38,7 +41,7 @@ headphones, what your stream gets, and what your friends hear in voice chat.
 3. b3r Mix opens and sets everything up with you, in five short steps.
 
 Your games, your music and your browser keep playing straight to your headphones, without
-any delay. When you close b3r Mix, every app gets its own volume back.
+any delay. When you quit b3r Mix, every app gets its own volume back.
 
 ## Updates
 

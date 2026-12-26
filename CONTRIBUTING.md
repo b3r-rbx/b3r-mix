@@ -36,6 +36,14 @@ Clear voice (`tune.rs`) records five seconds and sets them so that the loud part
 voice end up equally loud. `dsp/cracks.rs` notices when a mic is too loud for itself, because
 the tops of its waves are flat then. Push to talk only looks at its key, so games get it too.
 
+**In the background.** While its window is closed, that doesn't exist at all, which saves most
+of the memory. The audio, the hotkeys and the icon next to the clock go on. So whoever wants
+b3r Mix to quit, such as the installer, sets the event `Local\b3r-mix-quit`.
+
+**The mute sign.** It's an ordinary window that stays on top and lets every click through.
+b3r Mix never touches the game. Games that take over the whole screen hide it, and for those
+there is the sound.
+
 **Updates.** b3r Mix looks for `latest.json` in the newest
 [release](https://github.com/b3r-rbx/b3r-mix/releases). It installs a new version only if the
 signature fits to the key that it was built with, and to the version that it says it is.

@@ -127,8 +127,8 @@ test('everything fits', async () => {
     await page.setViewportSize({ width: 1360, height });
     await tab(name);
     const { tall, wide } = await overflow();
-    // The voice has more settings than there is room for.
-    assert.ok((tall <= 0 || name === 'Voice') && wide <= 0, `${name}: ${tall}px too tall, ${wide}px too wide`);
+    // These have more settings than there is room for.
+    assert.ok((tall <= 0 || ['Voice', 'Settings'].includes(name)) && wide <= 0, `${name}: ${tall}px too tall, ${wide}px too wide`);
   }
   // Something always moves out of the way in a small window, but nothing sideways.
   await page.setViewportSize({ width: 420, height: 800 });
@@ -843,6 +843,51 @@ test('what isn’t used stays out of the way', async () => {
   await button('Talking with friends').click();
   await text('None, because you turned off all three uses above.').waitFor();
   assert.deepEqual((await settings()).uses, { stream: false, voice: false, replay: false });
+});
+
+test('b3r Mix asks once whether it goes on without its window', async () => {
+  const close = () => page.evaluate(() => window.fake.tell('closing'));
+  const dialog = (state = 'visible') => page.getByRole('dialog', { name: 'Keep b3r Mix running?' }).waitFor({ state });
+  await close();
+  await dialog();
+  await shoot('closing');
+  await page.keyboard.press('Escape');
+  await dialog('hidden');
+  assert.deepEqual((await settings()).background, { stay: null, start: false }, 'no answer yet');
+
+  await close();
+  await button('Keep it running').click();
+  await page.waitForFunction(() => window.fake.calls.filter(([name]) => name === 'answer_closing').length === 2);
+  assert.deepEqual((await settings()).background, { stay: true, start: true });
+
+  await open();
+  await close();
+  await button('Also start it with Windows').click();
+  await button('Keep it running').click();
+  await dialog('hidden');
+  assert.deepEqual((await settings()).background, { stay: true, start: false });
+  await close();
+  await button('Quit').click();
+  await dialog('hidden');
+  assert.deepEqual((await settings()).background, { stay: false, start: false });
+  assert.deepEqual(await called('answer_closing'), [{ answer: 'stay' }, { answer: 'quit' }]);
+});
+
+test('the settings say what happens without the window', async () => {
+  await tab('Settings');
+  await shoot('settings');
+  assert.equal(await pressed('Keep running when I close the window'), 'false');
+  await button('Keep running when I close the window').click();
+  await button('Start with Windows').click();
+  assert.deepEqual((await settings()).background, { stay: true, start: true });
+  await change((fake) => { fake.view.startBlocked = true; });
+  await text('You turned this off in Windows.').waitFor();
+
+  await button('Play a sound for the hotkey').click();
+  await button('Top left').click();
+  assert.deepEqual((await settings()).sign, { on: true, corner: 'topLeft', sound: false });
+  await button('Show when I’m muted').click();
+  assert.equal(await button('Top left').isVisible(), false);
 });
 
 test('updates wait until you say so', async () => {

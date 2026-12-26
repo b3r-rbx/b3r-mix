@@ -18,6 +18,7 @@ pub mod programs;
 pub mod puller;
 pub mod ring;
 pub mod setup;
+pub mod sign;
 mod soundboard;
 pub mod trial;
 pub mod tune;

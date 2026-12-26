@@ -297,6 +297,44 @@ impl Talk {
     }
 }
 
+/// What b3r Mix does without its window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Background {
+    /// Whether it goes on when its window closes. `None` until the person was asked.
+    pub stay: Option<bool>,
+    /// Whether Windows starts it, without the window.
+    pub start: bool,
+}
+
+/// A corner of the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+/// How the person knows in the middle of a game whether others can hear them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sign {
+    /// Whether there is a sign on the screen.
+    pub on: bool,
+    pub corner: Corner,
+    /// Whether a shortcut that mutes the mic also makes a sound, which only you hear.
+    pub sound: bool,
+}
+
+impl Default for Sign {
+    fn default() -> Self {
+        Self { on: true, corner: Corner::default(), sound: true }
+    }
+}
+
 /// Lowers other sounds while you talk.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Duck {
@@ -462,6 +500,8 @@ pub struct Settings {
     pub muted: BTreeSet<usize>,
     pub duck: Duck,
     pub hotkeys: Vec<Hotkey>,
+    pub background: Background,
+    pub sign: Sign,
     /// In the order of [`OutputSlot::ALL`].
     pub outputs: [Option<DeviceRef>; OUTPUTS],
     /// Warnings the person doesn't want to see, by [`crate::guide::Warning::key`].
@@ -537,6 +577,8 @@ impl Default for Settings {
                 hotkey(Job::Mute { channel: CHAT }, "Ctrl+Alt+KeyD"),
                 hotkey(Job::Mic, "Ctrl+Alt+KeyB"),
             ],
+            background: Background::default(),
+            sign: Sign::default(),
             outputs: Default::default(),
             ignored: BTreeSet::new(),
             removed: None,
@@ -639,6 +681,12 @@ pub enum Action {
     SetHotkey {
         job: Job,
         keys: String,
+    },
+    SetBackground {
+        background: Background,
+    },
+    SetSign {
+        sign: Sign,
     },
     IgnoreWarning {
         key: String,
@@ -777,6 +825,8 @@ impl Settings {
                     None => {}
                 }
             }
+            Action::SetBackground { background } => self.background = background,
+            Action::SetSign { sign } => self.sign = sign,
             Action::IgnoreWarning { key } => {
                 self.ignored.insert(key);
             }
@@ -1069,6 +1119,23 @@ mod tests {
         assert_eq!(s.presets.len(), 1);
         assert_eq!((s.preset, s.saved().id), (STREAMING, STREAMING));
         assert!(!s.hotkeys.iter().any(|h| h.job == Job::Preset { id: 4 }));
+    }
+
+    #[test]
+    fn settings_from_before_the_background_get_the_usual() {
+        let mut saved = serde_json::to_value(settings()).unwrap();
+        for new in ["background", "sign"] {
+            saved.as_object_mut().unwrap().remove(new);
+        }
+        let mut s = Settings::from_json(&saved.to_string()).unwrap();
+        assert_eq!(s, settings());
+        assert_eq!(s.background, Background { stay: None, start: false }, "nothing before the person knows");
+
+        let sign = Sign { on: true, corner: Corner::TopLeft, sound: false };
+        s.apply(Action::SetSign { sign });
+        s.apply(Action::SetBackground { background: Background { stay: Some(true), start: true } });
+        assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
+        assert!(s.to_json().contains("\"topLeft\""), "the name that the screen uses");
     }
 
     #[test]

@@ -73,6 +73,16 @@ const shoot = async (name) => { if (shots) await page.screenshot({ path: join(sh
 
 async function open() {
   app = spawn(APP, { stdio: 'inherit' });
+  await findWindow();
+}
+
+/** Opens the window of the one that runs without it. */
+async function showWindow() {
+  spawn(APP, { stdio: 'ignore' });
+  await findWindow();
+}
+
+async function findWindow() {
   for (let tries = 0; ; tries++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
@@ -88,9 +98,10 @@ async function open() {
 }
 
 async function close(...force) {
+  if (force.length) await run('taskkill', ['/im', 'b3r-mix.exe', ...force]);
+  // It's gone before it could answer.
+  else await page?.evaluate(() => window.__TAURI__.core.invoke('answer_closing', { answer: 'quit' })).catch(() => {});
   await browser?.close().catch(() => {});
-  // Asks the window to close, as its X button does.
-  await run('taskkill', ['/im', 'b3r-mix.exe', ...force]).catch(() => {});
   for (let tries = 0; app && app.exitCode === null && tries < 40; tries++) await sleep(250);
   if (app) assert.notEqual(app.exitCode ?? app.signalCode, null, 'the app closes');
 }
@@ -110,12 +121,18 @@ before(async () => {
 });
 after(async () => {
   tone?.kill();
-  await close();
+  try {
+    await close();
+  } finally {
+    // The tests don't end before it does.
+    app?.kill();
+  }
 });
 
 // One failed test shouldn't break the others.
 beforeEach(async () => {
   if (app.exitCode !== null || app.signalCode !== null) await open();
+  else if (!browser.isConnected()) await showWindow();
   await sleep(500);
   if (await page.locator('#trial').isVisible()) await page.keyboard.press('Escape');
   if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
@@ -408,14 +425,13 @@ test('a key opens the mic in every app at once', async () => {
   await text('Your mic is closed').waitFor();
   const closed = await hear('b3r Mix Voice', 700);
   // Held down from outside of the app, as in a game.
-  const F8 = 0x77;
-  const hold = run(PROBE, ['hold', String(F8), '9']);
+  const finger = hold(9, F8);
   await text('Your mic is open').waitFor();
   await shoot('live-push-to-talk');
   const held = await hear('b3r Mix Voice', 700);
   await text('Your mic is closed').waitFor();
   const after = await hear('b3r Mix Voice', 700);
-  await hold;
+  await finger;
   await button('Always').click();
   console.log(`b3r Mix with push to talk: ${JSON.stringify({ closed: closed[700], held: held[700], after: after[700] })}`);
   assert.ok(closed[700] < 0.001 && after[700] < 0.001);
@@ -586,8 +602,7 @@ test('a button switches the sound off', async () => {
 });
 
 test('hotkeys work from outside the app', async () => {
-  const press = (keys) => run('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${keys}')`]);
-  await press('^%v');
+  await press(CTRL, ALT, V);
   await button('Unmute Mic everywhere').waitFor();
 
   await tab('Settings');
@@ -596,7 +611,7 @@ test('hotkeys work from outside the app', async () => {
   await page.keyboard.press('Control+Alt+G');
   await page.getByRole('button', { name: 'Change shortcut for Switch to Gaming, now Ctrl + Alt + G' }).waitFor();
   await tab('Mixer');
-  await press('^%g');
+  await press(CTRL, ALT, G);
   await page.locator('#presets button[aria-pressed=true]', { hasText: 'Gaming' }).waitFor();
   await button('Streaming').click();
 });
@@ -616,6 +631,146 @@ test('closing gives apps their own volume back, and opening brings everything ba
   about((await hear('b3r Mix Stream', 700))[700], 0.2 * 0.36);
 });
 
+const F8 = 0x77, CTRL = 0x11, ALT = 0x12, G = 0x47, V = 0x56;
+/** Holds keys down that Windows gives to whoever claimed them, as in a game. */
+const hold = (seconds, ...keys) => run(PROBE, ['hold', ...keys, seconds].map(String));
+const press = (...keys) => hold(0.1, ...keys);
+const powershell = async (script) => (await run('powershell', ['-NoProfile', '-Command', script])).stdout.trim();
+/** The same as the X button. */
+const closeWindow = async () => assert.equal(await powershell('(Get-Process b3r-mix).CloseMainWindow()'), 'True');
+const RUN = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+/** What Windows runs when it starts, if b3r Mix is a part of that. */
+const startsWith = () => run('reg', ['query', RUN, '/v', 'b3r Mix']).then(({ stdout }) => stdout, () => '');
+const FIND_SIGN = `
+  $w = Add-Type -Name Sign -Namespace Test -PassThru -MemberDefinition '
+    [StructLayout(LayoutKind.Sequential)] public struct Box { public int L, T, R, B; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string type, string name);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Box box);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr w, int which);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr w);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr w, IntPtr from);
+    [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr to, int x, int y, int width, int height, IntPtr from, int left, int top, int how);'
+  $w = $w | Where-Object Name -eq Sign
+  $sign = $w::FindWindow('b3r Mix sign', 'b3r Mix sign')
+  $box = New-Object Test.Sign+Box; [void]$w::GetWindowRect($sign, [ref]$box)`;
+/** The sign as Windows has it: whether it's there, where, and if it's on top and lets clicks through. */
+const findSign = async () => JSON.parse(await powershell(`${FIND_SIGN}
+  $look = $w::GetWindowLong($sign, -20)
+  Add-Type -AssemblyName System.Windows.Forms; $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  @{ visible = $w::IsWindowVisible($sign); box = @($box.L, $box.T, $box.R, $box.B); screen = @($screen.Width, $screen.Height); above = [bool]($look -band 8); through = [bool]($look -band 32); front = ($sign -eq $w::GetForegroundWindow()) } | ConvertTo-Json -Compress`));
+/** The colors of the sign on the real screen: how many points are mostly red, and mostly green. */
+const colorsOfSign = async (name) => JSON.parse(await powershell(`${FIND_SIGN}
+  Add-Type -AssemblyName System.Drawing
+  $size = $box.R - $box.L; $picture = New-Object Drawing.Bitmap $size, $size, ([Drawing.Imaging.PixelFormat]::Format24bppRgb)
+  $paint = [Drawing.Graphics]::FromImage($picture); $to = $paint.GetHdc(); $from = $w::GetDC([IntPtr]::Zero)
+  # SRCCOPY and CAPTUREBLT, which takes see-through windows along.
+  [void]$w::BitBlt($to, 0, 0, $size, $size, $from, $box.L, $box.T, 0x40CC0020)
+  [void]$w::ReleaseDC([IntPtr]::Zero, $from); $paint.ReleaseHdc($to)
+  $red = 0; $green = 0
+  foreach ($x in 0..($size - 1)) { foreach ($y in 0..($size - 1)) { $c = $picture.GetPixel($x, $y); if ($c.R -gt $c.G + 60) { $red++ }; if ($c.G -gt $c.R + 60) { $green++ } } }
+  ${shots ? `$picture.Save('${shots}\\${name}.png')` : ''}
+  @{ red = $red; green = $green } | ConvertTo-Json -Compress`));
+
+test('it keeps running without its window, if you want that', async () => {
+  // Whoever closes it from outside doesn't get the sign instead.
+  if (await button('Mute Mic everywhere').isVisible()) await button('Mute Mic everywhere').click();
+  await until('the sign', async () => (await findSign()).visible);
+  await closeWindow();
+  await text('Keep b3r Mix running?').waitFor();
+  await shoot('live-closing');
+  await page.keyboard.press('Escape');
+  await text('Keep b3r Mix running?').waitFor({ state: 'hidden' });
+  await closeWindow();
+  await text('Keep b3r Mix running?').waitFor();
+  const before = await memory();
+  const gone = new Promise((resolve) => { browser.on('disconnected', resolve); });
+  await button('Keep it running').click();
+  await gone;
+  await sleep(3000);
+  assert.equal(app.exitCode, null, 'it still runs');
+  assert.match(await startsWith(), /b3r-mix\.exe" --background/);
+  about((await hear('b3r Mix Stream', 700))[700], 0.2 * 0.36);
+  about(await volume('fake-game.exe'), 0.64);
+  assert.ok((await findSign()).visible, 'the sign stays');
+  console.log(`b3r Mix takes ${before} MB with its window, and ${await memory()} MB without it`);
+  console.log(`b3r Mix used ${(await work() * 100).toFixed(1)}% of one core without its window`);
+
+  // Opening it again shows the one that runs.
+  const second = spawn(APP, { stdio: 'ignore' });
+  await findWindow();
+  await head('Game').waitFor();
+  await until('the second one', () => second.exitCode === 0);
+  assert.equal(app.exitCode, null);
+  // Now that it knows the answer, it doesn't ask again.
+  const closed = new Promise((resolve) => { browser.on('disconnected', resolve); });
+  await closeWindow();
+  await closed;
+  await showWindow();
+});
+/** What b3r Mix and the browser inside of its window take up. */
+const memory = async () => Math.round(Number(await powershell(`
+  $all = Get-CimInstance Win32_Process; $ids = @((Get-Process b3r-mix).Id)
+  do { $before = $ids.Count; $ids = @($all | Where-Object { $ids -contains $_.ProcessId -or $ids -contains $_.ParentProcessId } | ForEach-Object ProcessId) } while ($ids.Count -gt $before)
+  (Get-Process -Id $ids | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB`)));
+
+test('Windows can start it without its window', async () => {
+  await close();
+  app = spawn(APP, ['--background'], { stdio: 'inherit' });
+  await sleep(5000);
+  await assert.rejects(fetch(`http://127.0.0.1:${PORT}/json`), 'there is no window');
+  about((await hear('b3r Mix Stream', 700))[700], 0.2 * 0.36);
+  // Another start of Windows' kind shows nothing either.
+  await run(APP, ['--background']);
+  await sleep(2000);
+  await assert.rejects(fetch(`http://127.0.0.1:${PORT}/json`));
+
+  await showWindow();
+  await tab('Settings');
+  await shoot('live-background');
+  await button('Start with Windows').click();
+  await until('Windows', async () => !await startsWith());
+});
+
+test('a sign and a sound say whether others hear you', async () => {
+  await choose('You', headphones);
+  await until('playing to the headphones', async () => (await status()).outputs[0].state === 'running');
+  // The steady tone would hide the sound.
+  await button('Game to your headphones').click();
+  if (await button('Unmute Mic everywhere').isVisible()) await button('Unmute Mic everywhere').click();
+  await sleep(2500);
+  assert.equal((await findSign()).visible, false);
+
+  // Listening to what a device plays starts with more than a second of silence.
+  const down = probe('listen', 'playback', headphones, 5, 440, 660);
+  await sleep(2500);
+  await press(CTRL, ALT, V);
+  const heard = await down;
+  const sign = await findSign();
+  const closed = await colorsOfSign('live-sign-muted');
+  console.log(`b3r Mix when muted: ${JSON.stringify({ heard, sign, closed })}`);
+  assert.ok(sign.visible && sign.above && sign.through && !sign.front, 'on top, and never in the way');
+  const [left, top, right, bottom] = sign.box, [width, height] = sign.screen;
+  assert.ok(left > width / 2 && right <= width && top > height / 2 && bottom <= height, 'lower right');
+  assert.ok(closed.red > 60 && closed.green === 0, 'a red mic');
+  assert.ok(heard[440] > 0.0005 && heard[660] > 0.0005, 'two notes');
+  await act({ type: 'setSign', sign: { on: true, corner: 'topLeft', sound: false } });
+  await sleep(1000);
+  const moved = (await findSign()).box;
+  assert.ok(moved[0] < width / 2 && moved[1] < height / 2, `upper left: ${moved}`);
+
+  // Without the sound, and never for others.
+  const quiet = Promise.all([probe('listen', 'playback', headphones, 5, 440, 660), hear('b3r Mix Voice', 440, 660)]);
+  await sleep(2500);
+  await press(CTRL, ALT, V);
+  for (const heard of await quiet) assert.ok(heard[440] < 0.0002 && heard[660] < 0.0002, JSON.stringify(heard));
+  await sleep(1500);
+  assert.equal((await findSign()).visible, false, 'an open mic is nothing special');
+  await act({ type: 'setSign', sign: { on: true, corner: 'bottomRight', sound: true } });
+  await choose('You', 'Nothing');
+});
+
 test('even a crash loses no volume', async () => {
   await close('/f');
   about(await volume('fake-game.exe'), 0.64);
@@ -627,11 +782,15 @@ test('even a crash loses no volume', async () => {
   await sleep(2000);
 });
 
-test('uses little of the processor', async () => {
-  const seconds = async () => Number((await run('powershell', ['-NoProfile', '-Command', '(Get-Process b3r-mix).CPU'])).stdout);
+/** How much of one core it needs. */
+const work = async () => {
+  const seconds = async () => Number(await powershell('(Get-Process b3r-mix).CPU'));
   const start = await seconds();
   await sleep(5000);
-  const share = (await seconds() - start) / 5;
+  return (await seconds() - start) / 5;
+};
+test('uses little of the processor', async () => {
+  const share = await work();
   console.log(`b3r Mix used ${(share * 100).toFixed(1)}% of one core`);
   assert.ok(share > 0 && share < 0.25);
 });
@@ -652,6 +811,7 @@ test('looks for updates, and saves a report', async () => {
 });
 
 test('installs, updates, and uninstalling leaves nothing behind', async () => {
+  await act({ type: 'setBackground', background: { stay: true, start: true } });
   await close();
   app = null;
   const installer = join(INSTALLERS, (await readdir(INSTALLERS))[0]);
@@ -661,8 +821,10 @@ test('installs, updates, and uninstalling leaves nothing behind', async () => {
   assert.equal(own.length, 3);
   await run(installer, ['/S']);
   assert.match(await readFile(join(folder, 'licences.txt'), 'utf8'), /IBM Plex/);
-  const first = spawn(join(folder, 'b3r-mix.exe'), { stdio: 'ignore' });
+  // Without its window there is nothing that the installer could close.
+  const first = spawn(join(folder, 'b3r-mix.exe'), ['--background'], { stdio: 'ignore' });
   await sleep(6000);
+  assert.ok((await startsWith()).includes(folder));
   about(await volume('fake-game.exe'), 0.64);
 
   // Opened by hand, the installer updates right away and opens b3r Mix again.
@@ -677,5 +839,6 @@ test('installs, updates, and uninstalling leaves nothing behind', async () => {
   for (let tries = 0; tries < 60 && ((await cables()).length || existsSync(join(folder, 'b3r-mix.exe'))); tries++) await sleep(1000);
   assert.deepEqual(await cables(), []);
   assert.ok(!existsSync(join(folder, 'b3r-mix.exe')));
+  assert.equal(await startsWith(), '');
   about(await volume('fake-game.exe'), 1);
 });

@@ -1,4 +1,5 @@
 pub mod auto;
+pub mod chime;
 pub mod cleanup;
 pub mod cracks;
 pub mod duck;
