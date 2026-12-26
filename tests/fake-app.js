@@ -4,7 +4,7 @@
   /** Below zero it's off, and this loud once it's switched on. */
   const row = (...volumes) => volumes.map((vol) => ({ on: vol > 0, vol: Math.abs(vol) }));
   const NEW = row(80, -60, -40);
-  const effects = (noise) => ({ noise: { on: noise, strength: 85 }, pop: { on: false, strength: 60 }, gate: { on: false, thresholdDb: -45, attackMs: 2, holdMs: 120, releaseMs: 250 }, ess: { on: false, strength: 50, fromHz: 5000 }, eq: { on: false, lowCutHz: 80, bands: [-3, -2, -3, -1, 0, 2, 4, 3] }, auto: { on: false, loudnessDb: -20, mostDb: 15, seconds: 3 }, comp: { on: false, amount: 50, boostDb: 4, attackMs: 5, releaseMs: 140 }, skipSounds: true });
+  const effects = (noise) => ({ noise: { on: noise, strength: 85, breaths: true }, pop: { on: false, strength: 60 }, gate: { on: false, thresholdDb: -45, attackMs: 2, holdMs: 120, releaseMs: 250 }, ess: { on: false, strength: 50, fromHz: 5000 }, eq: { on: false, lowCutHz: 80, bands: [-3, -2, -3, -1, 0, 2, 4, 3] }, auto: { on: false, loudnessDb: -20, mostDb: 15, seconds: 3 }, comp: { on: false, amount: 50, boostDb: 4, attackMs: 5, releaseMs: 140 }, skipSounds: true });
   const app = (exe, name) => ({ kind: 'app', exe, name });
   const mix = (...rows) => Object.fromEntries(rows.map((volumes, id) => [id, row(...volumes)]));
   const device = (name) => ({ id: name, name });

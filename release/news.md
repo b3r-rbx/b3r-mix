@@ -1,3 +1,11 @@
+# 1.3.0
+
+Your voice, and nothing else. Noise removal is new from the ground up.
+
+- **Better noise removal:** It takes out far more of keyboards, mouse clicks and fans, also while you talk, and your voice stays clearer.
+- **No noise after your words:** At 85% there is almost nothing left of it, and at 100% nothing. “Clear voice” now uses that, so press it once more.
+- **Take out breaths:** The ones between your words get much quieter. It has its own switch on the Voice screen.
+
 # 1.2.0
 
 b3r Mix stays out of your way, and you always know whether others hear you. You can change or turn off all of it in the settings.

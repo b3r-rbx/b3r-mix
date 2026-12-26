@@ -417,7 +417,7 @@ test('the effects leave the soundboard of Voicemod alone', async () => {
 
   await skip.click();
   const { main, backup } = (await settings()).effects;
-  assert.deepEqual([main.skipSounds, main.noise, backup.skipSounds], [false, { on: false, strength: 85 }, true]);
+  assert.deepEqual([main.skipSounds, main.noise, backup.skipSounds], [false, { on: false, strength: 85, breaths: true }, true]);
 });
 
 test('effects say and show what they do', async () => {
@@ -429,6 +429,10 @@ test('effects say and show what they do', async () => {
   assert.equal(await slider('8000 Hz').getAttribute('aria-valuetext'), '+6 dB');
   assert.deepEqual(await names('.pitches .number'), ['−3', '−2', '−3', '−1', '0', '+2', '+4', '+6']);
   assert.equal(await pressed('Clear'), 'false');
+  assert.equal(await pressed('Take out breaths'), 'true');
+  await button('Take out breaths').click();
+  assert.equal(await pressed('Take out breaths'), 'false');
+  assert.deepEqual((await settings()).effects.main.noise, { on: true, strength: 85, breaths: false });
   await slider('Remove rumble below').fill('0');
   await page.getByText('Off', { exact: true }).waitFor();
   assert.equal(await slider('Remove rumble below').getAttribute('aria-valuetext'), 'Off');
@@ -572,7 +576,7 @@ test('clear voice sets the effects, and can be undone', async () => {
   await text('Talk now, the way you always do.').waitFor();
   assert.deepEqual(await called('try_out'), [{ mix: null, tune: true }]);
   const before = (await settings()).effects.main;
-  const effects = { ...before, noise: { on: true, strength: 60 }, comp: { ...before.comp, on: true, boostDb: 9 } };
+  const effects = { ...before, noise: { on: true, strength: 100, breaths: true }, comp: { ...before.comp, on: true, boostDb: 9 } };
   await trialIs({ state: 'playing', done: 0.2, verdict: 'good', effects: ['main', effects] });
   await text('Done. This is how others hear you now.').waitFor();
   assert.deepEqual((await settings()).effects.main, effects);

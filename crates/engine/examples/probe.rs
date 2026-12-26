@@ -3,6 +3,7 @@
 //!     probe list
 //!     probe tone <playback device> <hz> <volume 0-1> <seconds>
 //!     probe beep <playback device> <seconds> <seconds from one to the next>
+//!     probe say <playback device> <words.wav> <noise 0-1> <seconds>
 //!     probe listen <recording|playback|app> <device or exe> <seconds> <hz>...
 //!     probe lengths <recording|playback|app> <device or exe> <seconds> <hz> <volume 0-1>
 //!     probe delay <recording|playback|app> <first> <recording|playback|app> <second> <seconds>
@@ -12,13 +13,14 @@
 //!     probe cables <create|find|remove>
 //!     probe hold <Windows key code>... <seconds>
 //!
-//! A `tone` that is too loud gets cut off, as in a mic that is too loud. `listen` prints how strong each tone is, in how many 20 ms pieces the first one
-//! broke up, and how loud it hisses above all tones. `lengths` prints for how many
-//! milliseconds each sound of this pitch is louder than that. `delay` hears the beeps in two
-//! places and prints how many milliseconds later they reach the second one. `volume`
-//! prints how loud Windows plays an app, and `mute` presses its button in the volume
-//! mixer. `cables` needs Steam, and administrator rights to change anything. `hold` holds keys
-//! down for every app, like fingers.
+//! A `tone` that is too loud gets cut off, as in a mic that is too loud. `say` plays words of
+//! 48 kHz, 16 bits and one channel every 4 seconds, over a steady noise. `listen` prints how
+//! strong each tone is, in how many 20 ms pieces the first one broke up, and how loud it hisses
+//! above all tones. `lengths` prints for how many milliseconds each sound of this pitch is
+//! louder than that. `delay` hears the beeps in two places and prints how many milliseconds
+//! later they reach the second one. `volume` prints how loud Windows plays an app, and `mute`
+//! presses its button in the volume mixer. `cables` needs Steam, and administrator rights to
+//! change anything. `hold` holds keys down for every app, like fingers.
 
 use b3rmix_engine::apps;
 use b3rmix_engine::backend::{self, Failure, Run, Session, Sessions};
@@ -56,6 +58,22 @@ fn main() -> Result<(), String> {
                 }
             })
         }
+        ["say", name, words, noise, seconds] => {
+            let file = std::fs::read(words).map_err(|e| format!("{words}: {e}"))?;
+            let start = file.windows(4).position(|name| name == b"data").ok_or("this isn't a recording")? + 8;
+            let words: Vec<f64> = file[start..]
+                .chunks_exact(2)
+                .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as f64 / 32768.0)
+                .collect();
+            let noise = number(noise)?;
+            play(name, number(seconds)?, move |time| {
+                let n = (time * SAMPLE_RATE as f64).round() as u64;
+                // The top of this product is as good as random.
+                let random = (n * n).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+                let word = words.get((n % (4 * SAMPLE_RATE as u64)) as usize).unwrap_or(&0.0);
+                word * 0.5 + (random as f64 / 2f64.powi(31) - 1.0) * noise
+            })
+        }
         ["listen", kind, name, seconds, ref tones @ ..] => {
             let tones = tones.iter().map(|t| number(t)).collect::<Result<Vec<_>, _>>()?;
             listen(&source(kind, name)?, number(seconds)?, &tones)
@@ -87,7 +105,7 @@ fn main() -> Result<(), String> {
             hold(&codes, Duration::from_secs_f64(number(seconds)?))
         }
         _ => Err(
-            "use: probe list | tone | beep | listen | lengths | delay | run | volume | mute | cables | hold"
+            "use: probe list | tone | beep | say | listen | lengths | delay | run | volume | mute | cables | hold"
                 .into(),
         ),
     }

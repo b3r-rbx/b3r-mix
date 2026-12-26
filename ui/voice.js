@@ -23,7 +23,7 @@ function drawNoise({ on, strength }) {
   const height = (i) => {
     const hiss = 14 + 10 * Math.abs(Math.sin(i * 7.3));
     const word = i % 24 > 5 && i % 24 < 19 ? 100 * speech(i % 24 + 3) : 0;
-    return Math.max(2, word + hiss * (i < 24 || !on ? 1 : 1 - strength / 100));
+    return Math.max(2, word + hiss * (i < 24 || !on ? 1 : (1 - strength / 100) ** 2));
   };
   const bar = (i) => `M${at(i)} ${(70 - height(i) / 2).toFixed(1)}v${height(i).toFixed(1)}`;
   return { grid: 'M0 70H240M120 0V140', back: steps.slice(0, 24).map(bar).join(''), front: steps.slice(24).map(bar).join('') };
@@ -100,9 +100,9 @@ function drawComp({ on, amount, boostDb }) {
 
 /** `expert` ones only show up with more settings, and `small` effects have no picture. */
 const EFFECTS = [
-  { id: 'noise', name: 'Noise removal', note: 'Takes out steady sounds such as fans and keyboards.', axis: ['Before', 'After'], draw: drawNoise, sliders: [
+  { id: 'noise', name: 'Noise removal', note: 'Takes out keyboards, fans and other sounds that aren’t your voice.', axis: ['Before', 'After'], draw: drawNoise, sliders: [
     { key: 'strength', label: 'Strength', min: 0, max: 100, text: percent },
-  ] },
+  ], switches: [{ key: 'breaths', label: 'Take out breaths' }] },
   { id: 'gate', name: 'Gate', note: 'Keeps your mic silent until you are loud enough.', axis: ['Silent below the line', 'You'], draw: drawGate, sliders: [
     { key: 'thresholdDb', label: 'Opens at', min: -70, max: -10, text: dB },
     { key: 'releaseMs', label: 'Closes over', min: 50, max: 1000, step: 50, text: ms },
@@ -158,11 +158,14 @@ function drawing(draw) {
   return { node, now: lines.now, show: (effect) => Object.entries(draw(effect)).forEach(([kind, shape]) => set(lines[kind], 'd', shape)) };
 }
 
-const cards = EFFECTS.map(({ id, name, note, axis, draw, sliders, small = false }) => {
+const cards = EFFECTS.map(({ id, name, note, axis, draw, sliders, switches = [], small = false }) => {
   const power = toggle(el('h2', {}, name), () => setEffect(id, ({ on }) => ({ on: !on })), { ariaLabel: name });
   const picture = draw && drawing(draw);
   const eq = id === 'eq' && eqControls();
-  const controls = sliders.map(({ key, ...rest }) => ({ key, ...setting(rest, (value) => setEffect(id, () => ({ [key]: value }))) }));
+  const controls = [
+    ...sliders.map(({ key, ...rest }) => ({ key, ...setting(rest, (value) => setEffect(id, () => ({ [key]: value }))) })),
+    ...switches.map(({ key, label }) => ({ key, ...toggle(el('span', {}, label), () => setEffect(id, (now) => ({ [key]: !now[key] })), { ariaLabel: label }) })),
+  ];
   const node = el('div', { className: `card column effect ${small ? 'small' : ''}` }, power.node,
     ...(picture ? [el('div', { className: 'graph' }, picture.node, ...(eq ? eq.bands.map(({ handle }) => handle) : []),
       eq ? el('div', { className: 'pitches' }, ...eq.bands.map(({ text }) => text)) : el('div', { className: 'axis' }, ...axis.map((text) => el('span', {}, text))))] : []),

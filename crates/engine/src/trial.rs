@@ -2,13 +2,12 @@
 //! headphones, to check it before going live. Or of the mic alone, to set its effects.
 
 use crate::backend;
-use crate::dsp::cleanup::CleanupChain;
 use crate::dsp::cracks::is_broken;
 use crate::engine::{lock, spawn, Shared, StreamStatus, Worker};
 use crate::model::{Cleanup, DeviceRef, Input, MicSource, OutputSlot, HEADPHONES, MIC};
 use crate::ring::Ring;
 use crate::setup::is_voice_changer;
-use crate::tune::{loudness, settled, tune};
+use crate::tune::{loudness, settle, tune, Settled};
 use crate::{frame_peak, gain_to_db, Frame, BLOCK, SAMPLE_RATE};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,20 +148,23 @@ fn run(
         return Ok(verdict);
     }
     let before = *settings.effects.get(mic);
-    let mut effects = before;
-    if let Subject::Voice { tune: wanted } = subject {
-        if wanted {
+    let mut voice = match subject {
+        Subject::Mix { .. } => None,
+        Subject::Voice { tune: false } => Some(settle(&recorded, &before)),
+        Subject::Voice { tune: true } => {
             let changed = settings.mics.get(mic).as_ref().is_some_and(|mic| is_voice_changer(&mic.name));
-            effects = tune(&recorded, changed, &before);
-            suggest(mic, effects);
+            let voice = tune(&recorded, changed, &before);
+            suggest(mic, voice.effects);
+            Some(voice)
         }
-        verdict = judge(&settled(&recorded, &effects));
+    };
+    if let Some(voice) = &voice {
+        verdict = judge(&voice.sound);
     }
     if has_mic && is_broken(cuts, LENGTH as f32 / SAMPLE_RATE as f32) {
         verdict = Verdict::Cracked;
     }
-    let is_voice = matches!(subject, Subject::Voice { .. });
-    if is_voice && settings.outputs[HEADPHONES].is_none() {
+    if voice.is_some() && settings.outputs[HEADPHONES].is_none() {
         return Ok(verdict);
     }
     let played = |done: usize| {
@@ -171,20 +173,15 @@ fn run(
     played(0);
     shared.hush.store(true, Ordering::Relaxed);
     std::thread::sleep(HUSH);
-    let mut chain = CleanupChain::default();
-    if is_voice {
-        // It knows the voice before anybody hears it.
-        recorded.clone().chunks_mut(BLOCK).for_each(|block| chain.process(block, &effects, false));
-    }
-    let all = recorded.len() * if is_voice { ROUNDS } else { 1 };
+    let all = recorded.len() * if voice.is_some() { ROUNDS } else { 1 };
     let mut next = 0;
     while (next < all || !shared.playback.is_empty()) && !stopped() {
         let waiting = shared.playback.len();
-        if is_voice {
+        if let Some(voice) = &mut voice {
             let latest = *lock(&shared.settings).effects.get(mic);
             // The new ones can take a moment to get there.
             if latest != before {
-                effects = latest;
+                voice.effects = latest;
             }
         }
         let plain = shared.plain.load(Ordering::Relaxed);
@@ -192,8 +189,8 @@ fn run(
         while next < more {
             let from = next % recorded.len();
             let mut block = recorded[from..recorded.len().min(from + BLOCK)].to_vec();
-            if is_voice {
-                chain.process(&mut block, &effects, plain);
+            if let Some(Settled { effects, chain, .. }) = &mut voice {
+                chain.process(&mut block, effects, plain);
             }
             shared.playback.push(&block);
             next += block.len();

@@ -525,6 +525,47 @@ test('clear voice sets the effects, and the recording plays with and without the
   await choose('You', 'Nothing');
 });
 
+test('noise removal leaves only the voice', async () => {
+  await useRealMic();
+  await tab('Voice');
+  await slider('Strength').fill('0');
+  await turn('Noise removal', true);
+  await sleep(1000);
+  // At 0% it does all of its work, and what comes out is still the tone.
+  const tone = await hear('b3r Mix Voice', 700);
+  const share = await work();
+
+  // Words from Windows, in a room with noise.
+  const words = join(temp, 'words.wav');
+  await powershell(`Add-Type -AssemblyName System.Speech
+    $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(48000, 'Sixteen', 'Mono')
+    $speech = New-Object System.Speech.Synthesis.SpeechSynthesizer
+    $speech.SetOutputToWaveFile('${words}', $format)
+    $speech.Speak('One, two, three.')
+    $speech.Dispose()`);
+  await tab('Mixer');
+  await button('Mute Game everywhere').click();
+  // Voicemod isn't muted along with the game.
+  const talker = await pretend('VoicemodV3.exe', 'say', headphones, words, 0.02, 60);
+  await sleep(4000);
+  const before = await hear('b3r Mix Voice');
+  await tab('Voice');
+  await slider('Strength').fill('100');
+  await sleep(4000);
+  const after = await hear('b3r Mix Voice');
+  await shoot('live-noise');
+  talker.kill();
+  await turn('Noise removal', false);
+  await tab('Mixer');
+  await button('Unmute Game everywhere').click();
+  await act({ type: 'setMic', mic: 'main', device: null });
+  console.log(`b3r Mix removes noise: ${JSON.stringify({ before, after, tone })}, with ${(share * 100).toFixed(1)}% of one core`);
+  assert.ok(tone.broken <= 1, `${tone.broken} breaks in 4 seconds`);
+  assert.ok(share < 0.5);
+  assert.ok(after.hissDb < before.hissDb - 25, 'the noise is gone');
+  assert.ok(after.peak > before.peak * 0.6, 'the words are not');
+});
+
 test('replays have every sound exactly once, even with music for friends', async () => {
   const hz = { voice: 500, game: 700, friend: 900, music: 1100, video: 1300 };
   // Nobody listens to the stream now, so its cable can stand in for a voice changer's mic.

@@ -77,8 +77,10 @@ const LONGEST_PRESET_NAME: usize = 18;
 #[serde(default)]
 pub struct Noise {
     pub on: bool,
-    /// Percent of the noise removal that is mixed in.
+    /// Percent, from nothing to all of the noise.
     pub strength: u8,
+    /// Whether breaths count as noise, too.
+    pub breaths: bool,
 }
 
 /// Against the thump of a "p" or "b" that blows into the mic.
@@ -186,7 +188,7 @@ usual!(noise: Noise, pop: Pop, gate: Gate, ess: Ess, eq: Equalizer, auto: Auto, 
 impl Cleanup {
     /// The values are a good start for when a part is switched on.
     const OFF: Cleanup = Cleanup {
-        noise: Noise { on: false, strength: 85 },
+        noise: Noise { on: false, strength: 85, breaths: true },
         pop: Pop { on: false, strength: 60 },
         gate: Gate { on: false, threshold_db: -45, attack_ms: 2, hold_ms: 120, release_ms: 250 },
         ess: Ess { on: false, strength: 50, from_hz: 5000 },
@@ -1142,7 +1144,10 @@ mod tests {
     fn a_profile_follows_the_effects_of_the_mics_that_use_it() {
         let mut s = settings();
         s.mics.backup = Some(device("other mic"));
-        let with = |strength| Cleanup { noise: Noise { on: true, strength }, ..Cleanup::default() };
+        let with = |strength| Cleanup {
+            noise: Noise { on: true, strength, ..Cleanup::OFF.noise },
+            ..Cleanup::default()
+        };
         let set =
             |s: &mut Settings, mic, strength| s.apply(Action::SetEffects { mic, effects: with(strength) });
         set(&mut s, MicSource::Main, 10);

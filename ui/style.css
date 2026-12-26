@@ -237,6 +237,7 @@ button[aria-expanded=true] { background: var(--open) !important; }
 .effect .mark { stroke: var(--yellow); stroke-width: 1.5; }
 .effect.on .front, .effect.on .now.open { stroke: var(--green); }
 .effect:not(.on) .slider::after { background: #4a5058; }
+.effect:not(.on) .settings .switch { opacity: .45; }
 /* Its middle is on the line of the grid that stands for the same value */
 .handle { position: absolute; width: 32px; top: calc(var(--tall) * .123 - 9px); height: calc(var(--tall) * .754 + 18px); transform: translateX(-50%); }
 .handle input { writing-mode: vertical-lr; direction: rtl; }

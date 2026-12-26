@@ -2,16 +2,16 @@
 
 use crate::dsp::cleanup::CleanupChain;
 use crate::model::Cleanup;
-use crate::{frame_peak, gain_to_db, Frame, BLOCK, SAMPLE_RATE};
+use crate::{db_to_gain, frame_peak, gain_to_db, Frame, BLOCK, SAMPLE_RATE};
 
 /// How loud the loud parts of a voice should be. That is as loud as most people are in a
 /// voice chat, with some room left for a laugh.
 const WANTED_DB: f32 = -16.0;
 /// If less than this is between the voice and the pauses, the room is noisy.
 const NOISY_DB: f32 = 35.0;
-/// Removing more noise than necessary takes some of the voice away, too.
-const SOME: u8 = 60;
-const MOST: u8 = 85;
+/// In a quiet room a bit of its sound may stay, because that sounds more natural.
+const SOME: u8 = 85;
+const MOST: u8 = 100;
 
 /// How loud the loud parts and the pauses are, in decibels.
 pub fn loudness(frames: &[Frame]) -> (f32, f32) {
@@ -23,12 +23,21 @@ pub fn loudness(frames: &[Frame]) -> (f32, f32) {
     (tenth(9), tenth(1))
 }
 
+/// A voice with some effects that already know it. Finding that out takes a second or two.
+pub struct Settled {
+    pub effects: Cleanup,
+    pub sound: Vec<Frame>,
+    /// Goes on from here.
+    pub chain: CleanupChain,
+}
+
 /// What suits this voice. One that comes `changed` out of a voice changer keeps its noise,
 /// because that can belong to it.
-pub fn tune(voice: &[Frame], changed: bool, before: &Cleanup) -> Cleanup {
+pub fn tune(voice: &[Frame], changed: bool, before: &Cleanup) -> Settled {
     let mut effects = Cleanup { skip_sounds: before.skip_sounds, ..Cleanup::default() };
     let (loud, pauses) = loudness(voice);
     effects.noise.on = !changed;
+    effects.noise.breaths = before.noise.breaths;
     effects.noise.strength = if loud - pauses < NOISY_DB { MOST } else { SOME };
     effects.pop.on = !changed;
     effects.ess.on = true;
@@ -36,22 +45,22 @@ pub fn tune(voice: &[Frame], changed: bool, before: &Cleanup) -> Cleanup {
     effects.auto.on = true;
     effects.comp.on = true;
     effects.comp.boost_db = 0;
-    let (now, _) = loudness(&settled(voice, &effects));
+    let mut settled = settle(voice, &effects.limited());
+    let (now, _) = loudness(&settled.sound);
     effects.comp.boost_db = (WANTED_DB - now).round().max(0.0) as u8;
-    effects.limited()
+    settled.effects = effects.limited();
+    // The boost comes last, so this is the same as doing all of it again.
+    let boost = db_to_gain(settled.effects.comp.boost_db as f32);
+    settled.sound.iter_mut().flatten().for_each(|sample| *sample *= boost);
+    settled
 }
 
 /// The way it sounds with these effects.
-pub fn through(voice: &[Frame], effects: &Cleanup) -> Vec<Frame> {
+pub fn settle(voice: &[Frame], effects: &Cleanup) -> Settled {
     let mut chain = CleanupChain::default();
-    let mut out = voice.to_vec();
-    out.chunks_mut(BLOCK).for_each(|block| chain.process(block, effects, false));
-    out
-}
-
-/// The same, once the effects know the voice.
-pub fn settled(voice: &[Frame], effects: &Cleanup) -> Vec<Frame> {
-    through(&[voice, voice].concat(), effects).split_off(voice.len())
+    let mut sound = [voice, voice].concat();
+    sound.chunks_mut(BLOCK).for_each(|block| chain.process(block, effects, false));
+    Settled { effects: *effects, sound: sound.split_off(voice.len()), chain }
 }
 
 #[cfg(test)]
@@ -78,24 +87,28 @@ mod tests {
         for loud in [0.02, 0.05, 0.3, 1.0] {
             let voice = voice(loud, 0.0);
             // Its made-up sound isn't one that noise removal keeps.
-            let effects = tune(&voice, true, &Cleanup::default());
-            let (after, _) = loudness(&settled(&voice, &effects));
+            let Settled { effects, sound, .. } = tune(&voice, true, &Cleanup::default());
+            let after = settle(&voice, &effects).sound;
+            assert!(after.iter().zip(sound).all(|(a, b)| (a[0] - b[0]).abs() < 1e-3), "it's what comes out");
+            let (after, _) = loudness(&after);
             assert!((after - WANTED_DB).abs() < 1.5, "{loud} gets to {after} dB with {effects:?}");
         }
-        assert_eq!(tune(&voice(0.001, 0.0), true, &Cleanup::default()).comp.boost_db, 18, "there is a limit");
+        let whisper = tune(&voice(0.001, 0.0), true, &Cleanup::default());
+        assert_eq!(whisper.effects.comp.boost_db, 18, "there is a limit");
     }
 
     #[test]
     fn a_noisy_room_needs_more_noise_removal() {
-        let strength = |noise| tune(&voice(0.5, noise), false, &Cleanup::default()).noise.strength;
+        let strength = |noise| tune(&voice(0.5, noise), false, &Cleanup::default()).effects.noise.strength;
         assert_eq!((strength(0.0001), strength(0.05)), (SOME, MOST));
     }
 
     #[test]
     fn a_voice_changer_keeps_its_sound() {
-        let before = Cleanup { skip_sounds: false, ..Cleanup::default() };
-        let effects = tune(&voice(0.3, 0.01), true, &before);
+        let mut before = Cleanup { skip_sounds: false, ..Cleanup::default() };
+        before.noise.breaths = false;
+        let effects = tune(&voice(0.3, 0.01), true, &before).effects;
         assert!(!effects.noise.on && !effects.gate.on && effects.eq.on && effects.comp.on);
-        assert!(!effects.skip_sounds, "that is a choice of its own");
+        assert!(!effects.skip_sounds && !effects.noise.breaths, "those are choices of their own");
     }
 }

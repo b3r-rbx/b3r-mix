@@ -5,17 +5,18 @@
 //! Gains always glide to their new value, so nothing clicks.
 
 use super::auto::AutoVolume;
+use super::breath::BreathFilter;
 use super::eq::EqState;
 use super::ess::DeEsser;
+use super::noise::NoiseRemoval;
 use super::pop::PopFilter;
-use crate::model::{Cleanup, Compressor, Gate, Noise};
+use crate::model::{Cleanup, Compressor, Gate};
 use crate::{db_to_gain, frame_peak, gain_to_db, smoothing, Frame, BLOCK, SAMPLE_RATE};
-use nnnoiseless::DenoiseState;
-use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct CleanupChain {
     noise: NoiseRemoval,
+    breath: BreathFilter,
     pop: PopFilter,
     gate: GateState,
     ess: DeEsser,
@@ -33,6 +34,7 @@ impl CleanupChain {
         let mut untouched = [[0.0; 2]; BLOCK];
         let untouched = &mut untouched[..frames.len()];
         self.noise.process(frames, untouched, &settings.noise);
+        self.breath.process(frames, settings.noise.on && settings.noise.breaths);
         self.pop.process(frames, &settings.pop);
         self.gate.process(frames, &settings.gate);
         self.ess.process(frames, &settings.ess);
@@ -52,99 +54,13 @@ impl CleanupChain {
     }
 }
 
-const CHUNK: usize = DenoiseState::FRAME_SIZE;
-/// Chunks to run before the result is heard, while the noise model settles.
-const WARM_UP: usize = 3;
 /// Goes all the way in 10 ms.
-const FADE: f32 = 1.0 / CHUNK as f32;
+pub(super) const FADE: f32 = 100.0 / SAMPLE_RATE as f32;
 
 /// Mixes in some of another sound, from 0 to 1.
-fn blend(frame: &mut Frame, other: Frame, amount: f32) {
+pub(super) fn blend(frame: &mut Frame, other: Frame, amount: f32) {
     for (sample, other) in frame.iter_mut().zip(other) {
         *sample += (other - *sample) * amount;
-    }
-}
-
-/// RNNoise works on 10 ms chunks and answers one chunk late.
-struct NoiseRemoval {
-    active: Option<Box<Active>>,
-    /// 0 is the untouched mic, 1 is the cleaned one.
-    blend: f32,
-}
-
-struct Active {
-    models: [Box<DenoiseState<'static>>; 2],
-    waiting: Vec<Frame>,
-    previous: Vec<Frame>,
-    /// Untouched and cleaned.
-    ready: VecDeque<[Frame; 2]>,
-    warm_up: usize,
-}
-
-impl Default for NoiseRemoval {
-    fn default() -> Self {
-        Self { active: None, blend: 0.0 }
-    }
-}
-
-impl NoiseRemoval {
-    /// `untouched` gets the same sound at the same time, but with its noise.
-    fn process(&mut self, frames: &mut [Frame], untouched: &mut [Frame], settings: &Noise) {
-        untouched.copy_from_slice(frames);
-        if !settings.on && self.blend == 0.0 {
-            self.active = None;
-            return;
-        }
-        let active = self.active.get_or_insert_with(|| Box::new(Active::new()));
-        let strength = settings.strength as f32 / 100.0;
-        for (frame, untouched) in frames.iter_mut().zip(untouched) {
-            active.push(*frame, strength);
-            let [late, clean] = active.ready.pop_front().unwrap_or_default();
-            let target = if settings.on && active.warm_up == 0 { 1.0 } else { 0.0 };
-            self.blend += (target - self.blend).clamp(-FADE, FADE);
-            blend(frame, clean, self.blend);
-            blend(untouched, late, self.blend);
-        }
-    }
-}
-
-impl Active {
-    fn new() -> Self {
-        Self {
-            models: [DenoiseState::new(), DenoiseState::new()],
-            waiting: Vec::with_capacity(CHUNK),
-            previous: vec![[0.0; 2]; CHUNK],
-            ready: VecDeque::from(vec![[[0.0; 2]; 2]; CHUNK - 1]),
-            warm_up: WARM_UP,
-        }
-    }
-
-    fn push(&mut self, frame: Frame, strength: f32) {
-        self.waiting.push(frame);
-        if self.waiting.len() < CHUNK {
-            return;
-        }
-        let mut clean = [[0.0f32; CHUNK]; 2];
-        // Most mics are mono, and then one side is enough work.
-        let mono = self.waiting.iter().all(|f| f[0] == f[1]);
-        for side in 0..if mono { 1 } else { 2 } {
-            let mut input = [0.0f32; CHUNK];
-            for (scaled, frame) in input.iter_mut().zip(&self.waiting) {
-                *scaled = frame[side] * 32768.0;
-            }
-            self.models[side].process_frame(&mut clean[side], &input);
-        }
-        if mono {
-            clean[1] = clean[0];
-        }
-        for (n, late) in self.previous.iter().enumerate() {
-            let mut frame = *late;
-            blend(&mut frame, [clean[0][n] / 32768.0, clean[1][n] / 32768.0], strength);
-            self.ready.push_back([*late, frame]);
-        }
-        std::mem::swap(&mut self.previous, &mut self.waiting);
-        self.waiting.clear();
-        self.warm_up = self.warm_up.saturating_sub(1);
     }
 }
 
@@ -246,7 +162,7 @@ impl CompressorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Auto, Equalizer, Ess, Pop};
+    use crate::model::{Auto, Equalizer, Ess, Noise, Pop};
     use crate::peak;
 
     fn off() -> Cleanup {
@@ -285,10 +201,6 @@ mod tests {
             .collect()
     }
 
-    fn rms(frames: &[Frame]) -> f32 {
-        (frames.iter().map(|f| f[0] * f[0]).sum::<f32>() / frames.len() as f32).sqrt()
-    }
-
     #[test]
     fn everything_off_changes_nothing() {
         let input = sine(0.4, 0.5);
@@ -298,7 +210,7 @@ mod tests {
     #[test]
     fn a_bypass_gives_the_same_sound_at_the_same_time() {
         let settings = Cleanup {
-            noise: Noise { on: true, strength: 100 },
+            noise: Noise { on: true, strength: 100, breaths: true },
             pop: Pop { on: true, strength: 100 },
             gate: Gate { on: true, threshold_db: -10, release_ms: 50, ..off().gate },
             ess: Ess { on: true, strength: 100, ..off().ess },
@@ -313,65 +225,12 @@ mod tests {
         let before = run(&mut chain, &input[..second], &settings);
         assert!(peak(&before[second / 2..]) < 1e-4, "the effects leave nothing of it");
         let bypassed = pass(&mut chain, &input[second..2 * second], &settings, true);
-        let delay = 2 * CHUNK - 1;
-        for n in CHUNK..second {
+        let (delay, fade) = (chain.noise.delay(), SAMPLE_RATE as usize / 100);
+        for n in fade..second {
             assert!((bypassed[n][0] - input[second + n - delay][0]).abs() < 1e-5, "differs at {n}");
         }
         let after = run(&mut chain, &input[2 * second..], &settings);
-        assert!(peak(&after[CHUNK..]) < 1e-4, "they are back at once");
-    }
-
-    #[test]
-    fn noise_removal_quiets_steady_noise_by_its_strength() {
-        // Rumbling noise like a fan's, made by softening white noise.
-        let mut input = noise(0.02, 3.0);
-        let mut soft = 0.0;
-        for frame in &mut input {
-            soft = soft * 0.95 + frame[0];
-            *frame = [soft, soft];
-        }
-        let mut settings = off();
-        settings.noise = Noise { on: true, strength: 100 };
-        let full = run(&mut CleanupChain::default(), &input, &settings);
-        settings.noise.strength = 50;
-        let half = run(&mut CleanupChain::default(), &input, &settings);
-
-        let last_second = 2 * SAMPLE_RATE as usize..;
-        let before = rms(&input[last_second.clone()]);
-        let full = rms(&full[last_second.clone()]) / before;
-        let half = rms(&half[last_second]) / before;
-        assert!(full < 0.15, "only down to {full}");
-        assert!((0.4..0.65).contains(&half), "half strength left {half}");
-    }
-
-    #[test]
-    fn half_strength_lines_up_the_two_signals() {
-        // If the untouched and cleaned mic were out of step, mixing them would
-        // cancel some of the voice. With no cleaning, the result must be the
-        // input, exactly two chunks minus one frame later.
-        let input = noise(0.3, 0.5);
-        let mut settings = off();
-        settings.noise = Noise { on: true, strength: 0 };
-        let out = run(&mut CleanupChain::default(), &input, &settings);
-        let delay = 2 * CHUNK - 1;
-        for n in 10_000..20_000 {
-            assert!((out[n][0] - input[n - delay][0]).abs() < 1e-4);
-        }
-
-        let mut model = Active::new();
-        let mut raw = Vec::new();
-        for frame in &sine(0.3, 1.0) {
-            model.push(*frame, 1.0);
-            raw.extend(model.ready.pop_front().map(|[_, clean]| clean));
-        }
-        let input = sine(0.3, 1.0);
-        let best = (delay - 50..delay + 50)
-            .max_by(|a, b| {
-                let score = |d: usize| -> f32 { (20_000..40_000).map(|n| raw[n][0] * input[n - d][0]).sum() };
-                score(*a).total_cmp(&score(*b))
-            })
-            .unwrap();
-        assert!(best.abs_diff(delay) <= 6, "cleaned mic is {best} frames late, not {delay}");
+        assert!(peak(&after[fade..]) < 1e-4, "they are back at once");
     }
 
     #[test]

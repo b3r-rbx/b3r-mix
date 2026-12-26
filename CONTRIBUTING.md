@@ -89,6 +89,8 @@ get an update again, because they only take what this key signed.
 
 ## Thanks
 
-Noise removal by [nnnoiseless](https://github.com/jneem/nnnoiseless), based on RNNoise. The font
-is [IBM Plex](https://github.com/IBM/plex), under the SIL Open Font License. `app/licences.txt`
-lists everything else.
+Noise removal by [FastEnhancer](https://github.com/aask1357/fastenhancer), as
+[faster_enhancer_rs](https://github.com/TanixLu/faster_enhancer_rs), and on older processors by
+[nnnoiseless](https://github.com/jneem/nnnoiseless), based on RNNoise. The font is
+[IBM Plex](https://github.com/IBM/plex), under the SIL Open Font License. `app/licences.txt` lists
+everything else.
