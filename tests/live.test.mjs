@@ -121,6 +121,7 @@ beforeEach(async () => {
   if (await page.locator('.menu').count()) await page.keyboard.press('Escape');
   if (await page.locator('#setup').isVisible()) return;
   await tab('Mixer');
+  await act({ type: 'setTalk', talk: { when: 'always', key: '', holdMs: 200 } });
   for (const name of ['Undo changes', 'Unmute Game everywhere', 'Main mic']) if (await button(name).isVisible()) await button(name).click();
   await sleep(1000);
 });
@@ -407,15 +408,14 @@ test('a key opens the mic in every app at once', async () => {
   await text('Your mic is closed').waitFor();
   const closed = await hear('b3r Mix Voice', 700);
   // Held down from outside of the app, as in a game.
-  const hold = spawn('powershell', ['-NoProfile', '-Command', `
-    $keys = Add-Type -Name Keys -Namespace Test -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);'
-    $keys::keybd_event(0x77, 0, 0, [UIntPtr]::Zero); Start-Sleep 9; $keys::keybd_event(0x77, 0, 2, [UIntPtr]::Zero)`], { stdio: 'inherit' });
+  const F8 = 0x77;
+  const hold = run(PROBE, ['hold', String(F8), '9']);
   await text('Your mic is open').waitFor();
   await shoot('live-push-to-talk');
   const held = await hear('b3r Mix Voice', 700);
   await text('Your mic is closed').waitFor();
   const after = await hear('b3r Mix Voice', 700);
-  hold.kill();
+  await hold;
   await button('Always').click();
   console.log(`b3r Mix with push to talk: ${JSON.stringify({ closed: closed[700], held: held[700], after: after[700] })}`);
   assert.ok(closed[700] < 0.001 && after[700] < 0.001);

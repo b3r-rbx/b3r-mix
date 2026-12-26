@@ -65,8 +65,6 @@ impl From<WasapiError> for Failure {
     }
 }
 
-/// Gets the calling thread ready for Windows audio calls and gives it the
-/// priority that Windows keeps for sound.
 /// Whether a key or mouse button is down right now, whatever program is in front.
 pub fn is_held(code: u16) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -74,6 +72,8 @@ pub fn is_held(code: u16) -> bool {
     unsafe { GetAsyncKeyState(code.into()) < 0 }
 }
 
+/// Gets the calling thread ready for Windows audio calls and gives it the
+/// priority that Windows keeps for sound.
 pub fn prepare_audio_thread() {
     use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
     let _ = wasapi::initialize_mta();

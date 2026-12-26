@@ -10,13 +10,15 @@
 //!     probe volume <exe>
 //!     probe mute <exe> <on|off>
 //!     probe cables <create|find|remove>
+//!     probe hold <Windows key code> <seconds>
 //!
 //! A `tone` that is too loud gets cut off, as in a mic that is too loud. `listen` prints how strong each tone is, in how many 20 ms pieces the first one
 //! broke up, and how loud it hisses above all tones. `lengths` prints for how many
 //! milliseconds each sound of this pitch is louder than that. `delay` hears the beeps in two
 //! places and prints how many milliseconds later they reach the second one. `volume`
 //! prints how loud Windows plays an app, and `mute` presses its button in the volume
-//! mixer. `cables` needs Steam, and administrator rights to change anything.
+//! mixer. `cables` needs Steam, and administrator rights to change anything. `hold` holds a key
+//! down for every app, like a finger.
 
 use b3rmix_engine::apps;
 use b3rmix_engine::backend::{self, Failure, Run, Session, Sessions};
@@ -79,11 +81,31 @@ fn main() -> Result<(), String> {
             println!("{:#?}", Cable::ALL.map(cables::find));
             Ok(())
         }
-        _ => {
-            Err("use: probe list | tone | beep | listen | lengths | delay | run | volume | mute | cables"
-                .into())
+        ["hold", code, seconds] => {
+            let code = code.parse().map_err(|_| format!("{code} is not a key code"))?;
+            hold(code, Duration::from_secs_f64(number(seconds)?))
         }
+        _ => Err(
+            "use: probe list | tone | beep | listen | lengths | delay | run | volume | mute | cables | hold"
+                .into(),
+        ),
     }
+}
+
+#[cfg(windows)]
+fn hold(code: u8, time: Duration) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
+    // SAFETY: it only takes numbers.
+    let press = |flags| unsafe { keybd_event(code, 0, flags, 0) };
+    press(0);
+    std::thread::sleep(time);
+    press(KEYEVENTF_KEYUP);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn hold(_: u8, _: Duration) -> Result<(), String> {
+    Err("only Windows has these key codes".into())
 }
 
 fn source(kind: &str, name: &str) -> Result<Input, String> {
