@@ -6,7 +6,7 @@ import { short } from './updates.js';
 
 /** Remembers the version whose news were closed. */
 const SEEN = 'news';
-/** The last version that didn't tell its news. */
+/** Versions up to 1.1.0 didn't tell their news, so whoever comes from one gets what's after this. */
 const SILENT = '1.0.3';
 const remember = () => localStorage.setItem(SEEN, view.version);
 const isNewer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0;

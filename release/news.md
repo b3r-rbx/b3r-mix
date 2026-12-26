@@ -1,3 +1,7 @@
+# 1.1.1
+
+b3r Mix now tells you what’s new after an update, and lets you read it before you install one.
+
 # 1.1.0
 
 Better voices, with less to set up. All of this is on the Voice screen.
@@ -11,8 +15,6 @@ Better voices, with less to set up. All of this is on the Voice screen.
 - **Push to talk and push to mute:** One key works for every app at once.
 - **More settings:** The level of your mic in Windows, and the details of each effect.
 - **No crackle when you shout:** Sudden loud sounds stay clean, even with a lot of volume boost.
-
-b3r Mix now also tells you what’s new after each update.
 
 # 1.0.3
 
